@@ -1482,3 +1482,389 @@ select:disabled {
   color: var(--ok);
   border-color: color-mix(in srgb, var(--ok) 45%, transparent);
 }
+
+/* ============================================================================
+ * FineWine Launcher — Leonida Cockpit Shell & Sunset/Keys Redesign
+ * ============================================================================ */
+
+.fw-topbar {
+  height: 54px;
+  padding: 0 0 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent) 14%, var(--frame)) 0%,
+    var(--frame) 42%,
+    color-mix(in srgb, var(--ok) 10%, var(--frame)) 100%
+  );
+  border-bottom: 1px solid var(--border);
+}
+
+.fw-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  flex: none;
+  padding-right: 6px;
+}
+
+.fw-brand-mark {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--warn) 70%, var(--accent)));
+  color: var(--accent-fg);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+.fw-brand-mark svg {
+  width: 17px;
+  height: 17px;
+}
+
+.fw-brand-name {
+  font-size: 20px;
+  font-style: normal;
+  font-weight: 850;
+  letter-spacing: -0.02em;
+  text-transform: none;
+}
+
+.fw-brand-tag {
+  font-size: 9.5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent);
+}
+
+.fw-topnav {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg-elevated) 85%, var(--surface));
+  border: 1px solid var(--border);
+  -webkit-app-region: no-drag;
+}
+
+.fw-nav-pill {
+  height: 32px;
+  padding: 0 13px;
+  gap: 7px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--fg-muted);
+}
+
+.fw-nav-pill > svg {
+  width: 14px;
+  height: 14px;
+}
+
+.fw-nav-pill[aria-selected="true"] {
+  background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--warn) 38%, var(--accent)));
+  color: var(--accent-fg);
+  box-shadow: 0 2px 12px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.fw-nav-pill[aria-selected="true"] .nav-pill {
+  background: var(--accent-fg);
+  color: var(--accent);
+}
+
+.fw-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 100%;
+  -webkit-app-region: no-drag;
+}
+
+.fw-util-btn,
+.fw-update-pill {
+  height: 30px;
+  padding: 0 11px;
+  min-height: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--raise);
+  color: var(--fg-muted);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.fw-util-btn:hover:not(:disabled),
+.fw-update-pill:hover:not(:disabled) {
+  background: var(--raise-hi);
+  color: var(--fg);
+  border-color: var(--border-strong);
+}
+
+.fw-update-pill .rail-update-ver {
+  font-size: 11.5px;
+  font-weight: 750;
+}
+
+.fw-shell {
+  display: block;
+  grid-template-columns: none;
+}
+
+.fw-workspace {
+  height: 100%;
+  border-radius: 0;
+  background:
+    radial-gradient(ellipse 68% 36% at 12% 0%, color-mix(in srgb, var(--accent) 13%, transparent), transparent 68%),
+    radial-gradient(ellipse 58% 32% at 88% 0%, color-mix(in srgb, var(--ok) 9%, transparent), transparent 66%),
+    var(--page);
+}
+
+.fw-workspace .canvas-inner {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 22px 32px 20px;
+}
+
+.fw-page-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  margin-bottom: 18px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.fw-page-head-copy {
+  min-width: 0;
+}
+
+.fw-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+
+.fw-btn-shaders {
+  height: 42px;
+  padding: 0 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--raise);
+  color: var(--fg);
+}
+
+.fw-btn-play {
+  height: 42px;
+  min-width: 144px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--warn) 45%, var(--accent)));
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.fw-btn-play:hover:not(:disabled) {
+  background: linear-gradient(135deg, var(--accent-hi), color-mix(in srgb, var(--warn) 55%, var(--accent-hi)));
+  box-shadow: 0 8px 26px color-mix(in srgb, var(--accent) 42%, transparent);
+}
+
+/* Hero Banner on Play */
+.fw-hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 18px 22px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+  background: linear-gradient(
+    125deg,
+    color-mix(in srgb, var(--accent) 18%, var(--bg-elevated)) 0%,
+    var(--bg-elevated) 55%,
+    color-mix(in srgb, var(--ok) 12%, var(--bg-elevated)) 100%
+  );
+  box-shadow: 0 10px 30px color-mix(in srgb, var(--bg) 55%, transparent);
+}
+
+.fw-hero-copy {
+  flex: 1 1 360px;
+  min-width: 0;
+}
+
+.fw-hero-kicker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.fw-hero-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.09em;
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+.fw-hero-gpu,
+.fw-hero-theme-pill {
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 650;
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+  color: var(--fg-muted);
+}
+
+.fw-hero-theme-pill {
+  color: var(--ok);
+}
+
+.fw-hero-title {
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.015em;
+  color: var(--fg);
+}
+
+.fw-hero-sub {
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--fg-muted);
+}
+
+/* 4-Tile Preset Row */
+.fw-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.fw-preset-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--raise);
+  text-align: left;
+  transition: background 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.fw-preset-card:hover:not(:disabled) {
+  background: var(--raise-hi);
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+
+.fw-preset-card.is-highlight {
+  background: color-mix(in srgb, var(--accent) 12%, var(--raise));
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+}
+
+.fw-preset-card strong {
+  font-size: 13.5px;
+  font-weight: 750;
+  color: var(--fg);
+}
+
+.fw-preset-card small {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--fg-muted);
+}
+
+/* 2-Column Quick Graphics Cockpit Cards */
+.fw-cockpit .quick-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.fw-cockpit .quick-item {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--raise);
+}
+
+.fw-cockpit .quick-pair {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+
+/* Slim Bottom Status Ribbon */
+.fw-statusbar {
+  height: 44px;
+  padding: 0 20px;
+  background: var(--frame);
+  border-top: 1px solid var(--line);
+}
+
+.fw-footer-links {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.fw-mini-link {
+  height: 28px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--raise);
+  color: var(--fg-muted);
+  font-size: 11.5px;
+  font-weight: 650;
+}
+
+.fw-mini-link:hover {
+  background: var(--raise-hi);
+  color: var(--fg);
+}
+
+@media (max-width: 920px) {
+  .fw-brand-tag,
+  .fw-util-btn span,
+  .fw-update-pill .rail-update-label,
+  .fw-nav-pill .nav-label {
+    display: none;
+  }
+
+  .fw-preset-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .fw-cockpit .quick-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -1694,25 +1694,7 @@ pub(super) fn bulk_building() -> bool {
 /// Opts a pipeline compile worker out of Windows 11 EcoQoS thread power
 /// throttling so unfocused/Alt-Tabbed pipeline builds keep full CPU clocks.
 fn disable_worker_power_throttling() {
-    // SAFETY: plain call on our own thread; `state` outlives the call.
-    unsafe {
-        use windows::Win32::System::Threading::{
-            GetCurrentThread, SetThreadInformation, THREAD_POWER_THROTTLING_CURRENT_VERSION,
-            THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE,
-            ThreadPowerThrottling,
-        };
-        let state = THREAD_POWER_THROTTLING_STATE {
-            Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
-            ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
-            StateMask: 0,
-        };
-        let _ = SetThreadInformation(
-            GetCurrentThread(),
-            ThreadPowerThrottling,
-            (&raw const state).cast(),
-            size_of_val(&state) as u32,
-        );
-    }
+    crate::host::disable_thread_power_throttling();
 }
 
 /// Keeps a pipeline worker (or a blob writer, `super::blobs`) at

@@ -9,7 +9,7 @@
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -269,6 +269,17 @@ pub(crate) struct Host {
     /// The adapter the device is on, for its memory budget
     /// ([`Host::video_memory`]); `None` if the system does not name it.
     adapter: Option<IDXGIAdapter3>,
+    /// True on Unified Memory Architecture GPUs (e.g. AMD Radeon iGPUs / APUs)
+    /// where `DedicatedVideoMemory` is only a small carve-out and GPU pools
+    /// share system memory.
+    uma: bool,
+    /// True when CPU and GPU share hardware cache-coherent unified RAM
+    /// (`CacheCoherentUMA`), allowing direct shared buffers without staging mirrors.
+    cache_coherent_uma: bool,
+    /// True when the D3D12 device supports Tier 1+ Variable Rate Shading (`RSSetShadingRate`).
+    vrs_tier1: bool,
+    nvidia: bool,
+    amd: bool,
 }
 
 // SAFETY: D3D12 devices, queues, fences and descriptor heaps are
@@ -588,6 +599,55 @@ pub(crate) fn long_ago(moment: u64, ms: u64, frames: u64) -> bool {
     let now = self::moment();
     let tenths = (now & 0xffff_ffff).saturating_sub(moment & 0xffff_ffff);
     (now >> 32).saturating_sub(moment >> 32) >= frames && tenths * 100 >= ms
+}
+
+pub(crate) fn total_physical_ram() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: plain data the call fills in.
+    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: a sized structure.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut m) } != 0;
+    ok.then_some(m.ullTotalPhys)
+}
+
+fn parse_tri_toggle(var: &str) -> Option<bool> {
+    let raw = std::env::var(var).ok()?;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+pub(crate) fn amd_mode_pref() -> Option<bool> {
+    static PREF: OnceLock<Option<bool>> = OnceLock::new();
+    *PREF.get_or_init(|| parse_tri_toggle("LARP_AMD_MODE"))
+}
+
+pub(crate) fn apu_mode_pref() -> Option<bool> {
+    static PREF: OnceLock<Option<bool>> = OnceLock::new();
+    *PREF.get_or_init(|| parse_tri_toggle("LARP_APU_MODE"))
+}
+
+fn uma_cap_bytes(total_ram: Option<u64>) -> u64 {
+    static ENV_CAP_MB: OnceLock<Option<u64>> = OnceLock::new();
+    if let Some(mb) = *ENV_CAP_MB.get_or_init(|| {
+        std::env::var("LARP_UMA_BUDGET_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|&mb| mb >= 1024)
+    }) {
+        return mb << 20;
+    }
+    const GIB: u64 = 1 << 30;
+    // On 16 GB shared-memory laptops (~15-16 GiB reported), cap GPU/streaming to
+    // 7.5 GiB so Windows + game CPU heaps never overflow to the NVMe pagefile.
+    match total_ram {
+        Some(bytes) if bytes <= 18 * GIB => 7680 << 20,
+        Some(bytes) => (bytes / 2).min(10 << 30),
+        None => 7680 << 20,
+    }
 }
 
 /// Available physical RAM on the host in bytes, from `GlobalMemoryStatusEx`.
@@ -1560,12 +1620,39 @@ pub fn on_frame_thread(start: fn()) {
     let _ = ON_FRAME_THREAD.set(start);
 }
 
+/// Opts the current worker thread out of Windows 11 EcoQoS thread power
+/// throttling so frame submission, fence landing, and deferred list translation
+/// stay on performance cores at full clocks.
+pub(crate) fn disable_thread_power_throttling() {
+    // SAFETY: plain call on our own thread; `state` outlives the call.
+    unsafe {
+        use windows::Win32::System::Threading::{
+            GetCurrentThread, SetThreadInformation, THREAD_POWER_THROTTLING_CURRENT_VERSION,
+            THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE,
+            ThreadPowerThrottling,
+        };
+        let state = THREAD_POWER_THROTTLING_STATE {
+            Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask: 0,
+        };
+        let _ = SetThreadInformation(
+            GetCurrentThread(),
+            ThreadPowerThrottling,
+            (&raw const state).cast(),
+            size_of_val(&state) as u32,
+        );
+    }
+}
+
 /// Called first by each of the layer's frame threads: the relay, its
 /// helper and the lander, the memory value watcher, the shadow refresh
 /// workers, the texture thread, the frame pacer. The layer's other
 /// threads (pipeline compiles, writers, watchers, the window) do not call
 /// it.
 pub(crate) fn frame_thread() {
+    disable_thread_power_throttling();
+    larp_core::cpusets::prefer_performance_cores();
     if let Some(start) = ON_FRAME_THREAD.get() {
         start();
     }
@@ -1641,6 +1728,26 @@ pub(crate) fn host() -> Option<&'static Host> {
     .as_ref()
 }
 
+fn pick_high_performance_adapter() -> Option<IDXGIAdapter1> {
+    // SAFETY: DXGI factory enumeration with valid output pointers.
+    let factory: IDXGIFactory4 =
+        unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)) }.ok()?;
+    let f6 = factory.cast::<IDXGIFactory6>().ok()?;
+    let mut i = 0u32;
+    while let Ok(adapter) = unsafe {
+        f6.EnumAdapterByGpuPreference::<IDXGIAdapter1>(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE)
+    } {
+        i += 1;
+        if let Ok(desc) = unsafe { adapter.GetDesc1() }
+            && desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0
+            && !(desc.VendorId == 0x1414 && desc.DeviceId == 0x8c)
+        {
+            return Some(adapter);
+        }
+    }
+    None
+}
+
 fn create() -> windows::core::Result<Host> {
     // Before the device: vkd3d-proton reads its options when it is made.
     crate::pipeline::prepare_host();
@@ -1649,9 +1756,16 @@ fn create() -> windows::core::Result<Host> {
     // And NVIDIA's Aftermath takes no device made before it was enabled.
     #[cfg(feature = "aftermath")]
     crate::aftermath::enable();
+    let preferred_adapter = pick_high_performance_adapter();
+    let preferred_nvidia = preferred_adapter
+        .as_ref()
+        .and_then(|a| unsafe { a.GetDesc1() }.ok())
+        .is_none_or(|d| d.VendorId == 0x10de);
     // And NVIDIA's driver applies this program's profile to the process,
-    // which has the shader heap setting from here on.
-    crate::nvprofile::apply();
+    // which has the shader heap setting from here on (skip on AMD/Intel or LARP_AMD_MODE=1).
+    if preferred_nvidia && amd_mode_pref() != Some(true) {
+        crate::nvprofile::apply();
+    }
     // SAFETY: plain D3D12 object creation with valid descriptions.
     unsafe {
         // The debug layer under its switch, in every build: a fault that
@@ -1692,11 +1806,26 @@ fn create() -> windows::core::Result<Host> {
                 dred.SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
             }
         }
+        let preferred = pick_high_performance_adapter();
         let mut device: Option<ID3D12Device> = None;
-        D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)?;
+        if let Some(ref adapter) = preferred
+            && let Ok(dxgi_adapter) = adapter.cast::<IDXGIAdapter>()
+            && D3D12CreateDevice(&dxgi_adapter, D3D_FEATURE_LEVEL_12_0, &mut device).is_err()
+        {
+            device = None;
+        }
+        if device.is_none() {
+            D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)?;
+        }
         let device = device.ok_or_else(windows::core::Error::empty)?;
-        // Before any swap chain is made (skip Streamline if Intel XeSS FG is requested).
-        if !crate::xefg::on() {
+        let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
+            .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
+            .ok();
+        let adapter_desc = adapter.as_ref().and_then(|a| a.GetDesc1().ok());
+        let nvidia = adapter_desc.as_ref().is_some_and(|d| d.VendorId == 0x10de);
+        let amd = adapter_desc.as_ref().is_some_and(|d| d.VendorId == 0x1002);
+        // Before any swap chain is made (only on NVIDIA; skip if AMD mode or Intel XeSS FG is requested).
+        if nvidia && amd_mode_pref() != Some(true) && !crate::xefg::on() {
             crate::streamline::init(&device);
         }
         #[cfg(feature = "aftermath")]
@@ -1721,14 +1850,8 @@ fn create() -> windows::core::Result<Host> {
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
-        let queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
-            Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
-            ..Default::default()
-        })?;
-        let compute: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
-            Type: crate::queues::compute_type(),
-            ..Default::default()
-        })?;
+        let queue = create_command_queue(&device, D3D12_COMMAND_LIST_TYPE_DIRECT, "graphics")?;
+        let compute = create_command_queue(&device, crate::queues::compute_type(), "compute")?;
         let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
         let compute_fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
         let copy_queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
@@ -1740,13 +1863,34 @@ fn create() -> windows::core::Result<Host> {
         let event = CreateEventW(None, false, false, None)?;
         let rtv_size = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
         let dsv_size = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
-        let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
-            .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
-            .ok();
-        let nvidia = adapter
-            .as_ref()
-            .and_then(|a| a.GetDesc1().ok())
-            .is_some_and(|d| d.VendorId == 0x10de);
+        let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
+        let arch_ok = device
+            .CheckFeatureSupport(
+                D3D12_FEATURE_ARCHITECTURE1,
+                (&raw mut arch).cast(),
+                size_of_val(&arch) as u32,
+            )
+            .is_ok();
+        let uma = arch_ok && arch.UMA.as_bool();
+        let cache_coherent_uma = arch_ok && arch.CacheCoherentUMA.as_bool();
+        let mut o6 = D3D12_FEATURE_DATA_D3D12_OPTIONS6::default();
+        let vrs_tier1 = device
+            .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS6, (&raw mut o6).cast(), size_of_val(&o6) as u32)
+            .is_ok()
+            && o6.VariableShadingRateTier.0 >= D3D12_VARIABLE_SHADING_RATE_TIER_1.0;
+        if let Some(ref d) = adapter_desc {
+            let gpu_name = String::from_utf16_lossy(&d.Description);
+            tracing::info!(
+                gpu = gpu_name.trim_end_matches('\0'),
+                vendor = format_args!("{:#06x}", d.VendorId),
+                dedicated_mb = d.DedicatedVideoMemory >> 20,
+                shared_mb = d.SharedSystemMemory >> 20,
+                uma,
+                cache_coherent_uma,
+                vrs_tier = o6.VariableShadingRateTier.0,
+                "host device: selected adapter"
+            );
+        }
         larp_shader::emit::set_host_nvidia(nvidia);
         if nvidia && larp_shader::emit::host_float_bits() != 0 {
             tracing::info!(
@@ -1780,8 +1924,99 @@ fn create() -> windows::core::Result<Host> {
             messages,
             presenter: Mutex::new(None),
             adapter,
+            uma,
+            cache_coherent_uma,
+            vrs_tier1,
+            nvidia,
+            amd,
         })
     }
+}
+
+/// Creates a D3D12 command queue at `LARP_QUEUE_PRIORITY` (defaulting to
+/// `HIGH` for graphics/compute so GPU work stays ahead of background OS compositing),
+/// gracefully falling back to `NORMAL` if the driver or policy declines elevation.
+fn create_command_queue(
+    device: &ID3D12Device,
+    kind: D3D12_COMMAND_LIST_TYPE,
+    role: &str,
+) -> windows::core::Result<ID3D12CommandQueue> {
+    let pref = std::env::var("LARP_QUEUE_PRIORITY").unwrap_or_default();
+    let candidates: &[D3D12_COMMAND_QUEUE_PRIORITY] = match pref.trim().to_ascii_lowercase().as_str() {
+        "realtime" | "global_realtime" => &[
+            D3D12_COMMAND_QUEUE_PRIORITY_GLOBAL_REALTIME,
+            D3D12_COMMAND_QUEUE_PRIORITY_HIGH,
+            D3D12_COMMAND_QUEUE_PRIORITY_NORMAL,
+        ],
+        "0" | "normal" => &[D3D12_COMMAND_QUEUE_PRIORITY_NORMAL],
+        _ => &[
+            D3D12_COMMAND_QUEUE_PRIORITY_HIGH,
+            D3D12_COMMAND_QUEUE_PRIORITY_NORMAL,
+        ],
+    };
+    let mut last_err = None;
+    for &prio in candidates {
+        let desc = D3D12_COMMAND_QUEUE_DESC {
+            Type: kind,
+            Priority: prio.0,
+            ..Default::default()
+        };
+        // SAFETY: plain D3D12 queue creation descriptor.
+        match unsafe { device.CreateCommandQueue::<ID3D12CommandQueue>(&desc) } {
+            Ok(q) => {
+                if prio != D3D12_COMMAND_QUEUE_PRIORITY_NORMAL {
+                    tracing::info!(role, priority = prio.0, "host queue: high priority enabled");
+                }
+                return Ok(q);
+            }
+            Err(e) => {
+                last_err = Some(e);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL)))
+}
+
+/// Polls `fence.GetCompletedValue()` briefly (`32` pause loops) so already-finished
+/// or sub-microsecond GPU work completes without a kernel `SetEventOnCompletion` round-trip.
+///
+/// # Safety
+/// `fence` must be a valid D3D12 fence object.
+unsafe fn fence_spin_ready(fence: &ID3D12Fence, value: u64) -> bool {
+    // SAFETY: caller guarantees `fence` is valid.
+    if unsafe { fence.GetCompletedValue() } >= value {
+        return true;
+    }
+    for _ in 0..32 {
+        std::hint::spin_loop();
+        // SAFETY: caller guarantees `fence` is valid.
+        if unsafe { fence.GetCompletedValue() } >= value {
+            return true;
+        }
+    }
+    false
+}
+
+/// Waits for `fence >= value`, using the zero-syscall spin fast path before falling back
+/// to `SetEventOnCompletion` + `wait_card`.
+///
+/// # Safety
+/// `fence` and `event` must be valid D3D12 / Win32 handles.
+unsafe fn wait_fence_spin(
+    fence: &ID3D12Fence,
+    value: u64,
+    event: HANDLE,
+    what: &'static str,
+) -> windows::core::Result<()> {
+    // SAFETY: caller guarantees `fence` and `event` are valid.
+    unsafe {
+        if fence_spin_ready(fence, value) {
+            return Ok(());
+        }
+        fence.SetEventOnCompletion(value, event)?;
+    }
+    wait_card(event, what);
+    Ok(())
 }
 
 /// What the host device must have for the layer's barriers: D3D12 enhanced
@@ -1864,6 +2099,10 @@ pub(crate) struct HostList {
     /// The same list as `ID3D12GraphicsCommandList7`, for its `Barrier`
     /// (`crate::barriers`): cast once when the list is made.
     pub(crate) list7: ID3D12GraphicsCommandList7,
+    /// Optional `ID3D12GraphicsCommandList5` for hardware Tier-1 VRS (`RSSetShadingRate`).
+    pub(crate) list5: Option<ID3D12GraphicsCommandList5>,
+    /// Cached last `D3D12_SHADING_RATE` (`-1` = unset) to avoid redundant VRS state calls.
+    vrs_rate: std::sync::atomic::AtomicI32,
     /// True when this host list is backed by a `D3D12_COMMAND_LIST_TYPE_COMPUTE`
     /// allocator (`LARP_ASYNC_COMPUTE=1`).
     pub(crate) compute: bool,
@@ -6080,11 +6319,8 @@ fn relay_worker() {
             Ok(items) => host.relay_land(items, &mut fetch),
             Err((queue, target)) => {
                 let waiting = std::time::Instant::now();
-                // SAFETY: the flight's queue's fence and this thread's event.
                 let waited = unsafe {
-                    host.fences[queue].SetEventOnCompletion(target, event).map(|()| {
-                        wait_card(event, "the relay");
-                    })
+                    wait_fence_spin(&host.fences[queue], target, event, "the relay")
                 };
                 if waited.is_err() {
                     std::thread::sleep(std::time::Duration::from_millis(1));
@@ -6804,9 +7040,12 @@ impl Host {
             #[cfg(feature = "diagnostics")]
             crate::passes::watch(&list);
             let list7 = list.cast::<ID3D12GraphicsCommandList7>()?;
+            let list5 = list.cast::<ID3D12GraphicsCommandList5>().ok();
             Ok(HostList {
                 list,
                 list7,
+                list5,
+                vrs_rate: std::sync::atomic::AtomicI32::new(-1),
                 compute: is_compute,
                 deferred: Mutex::default(),
                 held_lately: Default::default(),
@@ -8701,9 +8940,8 @@ impl Host {
                 graphics.ExecuteCommandLists(&[Some(list.cast::<ID3D12CommandList>()?)]);
                 graphics.Signal(fence, sent)?;
                 self.card_sent(crate::queues::GRAPHICS);
-                fence.SetEventOnCompletion(sent, event)?;
                 let _waiting = larp_tracy::zone!("wait: the card (a level read back)");
-                wait_card(event, "a mip level read back");
+                wait_fence_spin(fence, sent, event, "a mip level read back")?;
                 Ok(())
             })()
         };
@@ -8857,9 +9095,8 @@ impl Host {
                 let after = *order;
                 drop(order);
                 self.card_sent(crate::queues::GRAPHICS);
-                fence.SetEventOnCompletion(sent, event)?;
                 let waiting = larp_tracy::zone!("wait: the card (card copies fetched)");
-                wait_card(event, "card copies fetched");
+                wait_fence_spin(&fence, sent, event, "card copies fetched")?;
                 drop(waiting);
                 Ok(after)
             })()
@@ -9288,9 +9525,8 @@ impl Host {
                     self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
                     self.card_sent(crate::queues::GRAPHICS);
                     let value = self.signal(submitted, crate::queues::GRAPHICS)?;
-                    self.fences[crate::queues::GRAPHICS].SetEventOnCompletion(value, self.event)?;
                     let was_working = working(false);
-                    wait_card(self.event, "a submission waited for at once");
+                    wait_fence_spin(&self.fences[crate::queues::GRAPHICS], value, self.event, "a submission waited for at once")?;
                     stood(waiting);
                     working(was_working);
                     Ok(())
@@ -10562,10 +10798,19 @@ impl Host {
             unsafe {
                 let waited = self.send_lists(&mut submitted, crate::queues::GRAPHICS, group).and_then(|value| {
                     self.card_sent(crate::queues::GRAPHICS);
-                    self.fences[crate::queues::GRAPHICS].SetEventOnCompletion(value, self.event)
+                    if fence_spin_ready(&self.fences[crate::queues::GRAPHICS], value) {
+                        Ok(true)
+                    } else {
+                        self.fences[crate::queues::GRAPHICS]
+                            .SetEventOnCompletion(value, self.event)
+                            .map(|()| false)
+                    }
                 });
                 match waited {
-                    Ok(()) => {
+                    Ok(true) => {
+                        stood(started);
+                    }
+                    Ok(false) => {
                         working(false);
                         let _waiting = crate::submitzones::within(crate::submitzones::Kind::Landings);
                         let _noted = crate::stall::doing(crate::stall::Doing::CardWait, this_submission);
@@ -11260,6 +11505,7 @@ impl HostList {
         self._alive.used();
         self.id.store(fresh_id(), Ordering::Relaxed);
         self.gpu_work.store(GPU_EMPTY, Ordering::Relaxed);
+        self.vrs_rate.store(-1, Ordering::Relaxed);
         let dirty = self.dirty.swap(0, Ordering::Relaxed);
         if dirty & DIRTY_SYNCED_TWIN != 0 {
             *self.synced_twin.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -13774,10 +14020,35 @@ fn buffers() -> u32 {
 /// window as on the whole screen. Set where the swap chain is made.
 static TEARING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Configured waitable swapchain frame latency (`LARP_MAX_FRAME_LATENCY`: `1..=3`,
+/// `0`/`off` disables waitable pacing; defaults to `2` when Streamline/XeFG are inactive).
+fn max_frame_latency() -> Option<u32> {
+    static LATENCY: OnceLock<Option<u32>> = OnceLock::new();
+    *LATENCY.get_or_init(|| {
+        if crate::xefg::on() || crate::streamline::active() {
+            return None;
+        }
+        let raw = std::env::var("LARP_MAX_FRAME_LATENCY").unwrap_or_default();
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "0" | "off" | "false" => None,
+            "" => Some(2),
+            s => s.parse::<u32>().ok().map(|n| n.clamp(1, 3)),
+        }
+    })
+}
+
 /// The swap chain's flags, at its making and at every resize (which must
 /// name them again).
 fn swap_chain_flags() -> DXGI_SWAP_CHAIN_FLAG {
-    if TEARING.load(Ordering::Relaxed) { DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING } else { DXGI_SWAP_CHAIN_FLAG(0) }
+    let mut flags = if TEARING.load(Ordering::Relaxed) {
+        DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING
+    } else {
+        DXGI_SWAP_CHAIN_FLAG(0)
+    };
+    if max_frame_latency().is_some() {
+        flags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+    }
+    flags
 }
 
 /// The flags of a present at interval 0 ([`TEARING`]).
@@ -13830,7 +14101,20 @@ struct Presenter {
     /// again once that one has finished).
     ahead: Vec<(HostList, u64)>,
     hwnd: HWND,
+    waitable: Option<HANDLE>,
+    waitable_armed: bool,
     meter: Meter,
+}
+
+impl Drop for Presenter {
+    fn drop(&mut self) {
+        if let Some(h) = self.waitable.take() {
+            // SAFETY: handle returned by `GetFrameLatencyWaitableObject`.
+            unsafe {
+                let _ = CloseHandle(h);
+            }
+        }
+    }
 }
 
 /// The profiler's plots (`larp_tracy`), at each present: the frame's
@@ -13995,11 +14279,13 @@ impl Meter {
         self.intervals = times;
     }
 
-    /// Counts a presented frame.
-    fn frame(&mut self, hwnd: HWND) {
+    /// Counts a presented frame and steps Adaptive Hardware VRS (`LARP_HOST_VRS=adaptive`).
+    fn frame(&mut self, hwnd: HWND, uma: bool) {
         let now = std::time::Instant::now();
         if let Some(before) = self.presented.replace(now) {
-            self.intervals.push((now - before).as_micros().min(u128::from(u32::MAX)) as u32);
+            let us = (now - before).as_micros().min(u128::from(u32::MAX)) as u32;
+            self.intervals.push(us);
+            adaptive_vrs_tick(us, uma);
         }
         #[cfg(feature = "diagnostics")]
         tracing::trace!(target: "larp_gpu::frame", token = crate::frame::current(), "present: counted");
@@ -14437,6 +14723,7 @@ impl Host {
             match resized {
                 Ok(()) => {
                     (p.width, p.height, p.format) = (width, height, format);
+                    p.waitable_armed = p.waitable.is_some();
                     let was = SWAPCHAIN_SIZE.swap(
                         (u64::from(width) << 32) | u64::from(height),
                         Ordering::AcqRel,
@@ -14472,11 +14759,15 @@ impl Host {
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
         let xefg = crate::xefg::presents();
         if !xefg && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now) {
-            p.meter.frame(p.hwnd);
+            p.meter.frame(p.hwnd, self.uma);
             return Some(false);
         }
         // SAFETY: our swap chain, list and a live source texture.
         unsafe {
+            if p.waitable_armed && let Some(waitable) = p.waitable {
+                p.waitable_armed = false;
+                let _ = WaitForSingleObject(waitable, 16);
+            }
             let index = p.swap_chain.GetCurrentBackBufferIndex();
             let Ok(back) = p.swap_chain.GetBuffer::<ID3D12Resource>(index) else {
                 return None;
@@ -14594,7 +14885,9 @@ impl Host {
                     crate::xefg::before_present();
                 }
                 let (sync_interval, flags) = present_params();
-                presented(p.swap_chain.Present(sync_interval, flags));
+                let hr = p.swap_chain.Present(sync_interval, flags);
+                p.waitable_armed = p.waitable.is_some() && hr == windows::Win32::Foundation::S_OK;
+                presented(hr);
                 if xefg {
                     crate::xefg::after_present();
                 }
@@ -14602,7 +14895,7 @@ impl Host {
                     present_ahead(flown, air, called.elapsed());
                 }
             }
-            p.meter.frame(p.hwnd);
+            p.meter.frame(p.hwnd, self.uma);
             #[cfg(feature = "diagnostics")]
             return Some(probe.is_some_and(|b| crate::capture::black(&b)));
             #[cfg(not(feature = "diagnostics"))]
@@ -14690,6 +14983,22 @@ impl Host {
                     .cast::<IDXGISwapChain3>()?
             };
             crate::hdr::apply_swap_chain(&swap_chain, format);
+            let waitable = if let Some(latency) = max_frame_latency() {
+                if let Err(e) = swap_chain.SetMaximumFrameLatency(latency) {
+                    tracing::warn!(error = %e, latency, "swap chain: SetMaximumFrameLatency failed");
+                    None
+                } else {
+                    let h = swap_chain.GetFrameLatencyWaitableObject();
+                    if h.is_invalid() {
+                        None
+                    } else {
+                        tracing::info!(latency, "swap chain: waitable frame latency active (LARP_MAX_FRAME_LATENCY)");
+                        Some(h)
+                    }
+                }
+            } else {
+                None
+            };
             // DXGI's own Alt+Enter puts the swap chain into its full-screen
             // state, where a flip-model swap chain presents nothing until
             // its buffers are made again for the screen; ours follow the
@@ -14744,6 +15053,8 @@ impl Host {
                 copy,
                 ahead: Vec::new(),
                 hwnd,
+                waitable,
+                waitable_armed: waitable.is_some(),
                 meter: Meter::new(),
             })
         }
@@ -14893,32 +15204,144 @@ impl Host {
         // the first world frame in seven runs, and the memory line,
         // seconds later, was the first to show it. We reserve nothing
         // and make the swap chain once, at the start.)
+        // On UMA iGPUs (e.g. AMD Radeon 860M), `LOCAL` can be a small 512 MB–2 GB
+        // BIOS carve-out while the main unified pool is reported in `NON_LOCAL`.
+        let apu_on = self.apu_mode_active();
+        let (mut budget, used) = if (self.uma || apu_on) && own.Budget < (4 << 30) && shared.Budget > own.Budget {
+            (
+                own.Budget.saturating_add(shared.Budget),
+                own.CurrentUsage.saturating_add(shared.CurrentUsage),
+            )
+        } else {
+            (own.Budget, own.CurrentUsage)
+        };
+        if apu_on {
+            budget = budget.min(uma_cap_bytes(total_physical_ram()));
+        }
         static LAST: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
-        let now = [own.Budget, own.CurrentUsage, shared.CurrentUsage];
+        let now = [budget, used, shared.CurrentUsage];
         let last = [0, 1, 2].map(|i| LAST[i].swap(now[i], Ordering::Relaxed));
-        if last[0] != 0 && last[0].abs_diff(own.Budget) >= (256u64 << 20) {
+        if last[0] != 0 && last[0].abs_diff(budget) >= (256u64 << 20) {
             tracing::debug!(
                 "card memory: the system changed its budget from {} MB to {} MB (frame {}); at the last look {} MB of \
                  the card's and {} MB of the PC's shared memory were in use",
                 last[0] >> 20,
-                own.Budget >> 20,
+                budget >> 20,
                 crate::frame::current(),
                 last[1] >> 20,
                 last[2] >> 20
             );
             self.log_video_memory("right after that change");
         }
-        Some([own.Budget, own.CurrentUsage, shared.Budget, shared.CurrentUsage])
+        Some([budget, used, shared.Budget, shared.CurrentUsage])
     }
 
-    /// The host adapter's dedicated video memory in bytes (its physical
-    /// size), or 0 where it cannot be asked. Unlike [`Self::video_memory`]'s
-    /// budget this does not move with other processes or `--card-budget`.
+    pub(crate) fn is_nvidia(&self) -> bool {
+        self.nvidia
+    }
+
+    pub(crate) fn amd_mode_active(&self) -> bool {
+        amd_mode_pref().unwrap_or(self.amd || !self.nvidia)
+    }
+
+    pub(crate) fn apu_mode_active(&self) -> bool {
+        apu_mode_pref().unwrap_or(self.uma)
+    }
+
+    pub(crate) fn is_cache_coherent_uma(&self) -> bool {
+        self.cache_coherent_uma && apu_mode_pref() != Some(false)
+    }
+
+    /// Parses `LARP_HOST_VRS` (`off`/`0`, `adaptive`, `1x2`, `2x1`, `2x2`, `auto`).
+    /// `adaptive` scales dynamically between `1x1`, `1x2`, and `2x2` from rolling frame time;
+    /// `auto` selects `2x2` on UMA APUs and `1x2` on discrete GPUs.
+    fn host_vrs_rate(&self) -> Option<D3D12_SHADING_RATE> {
+        #[derive(Clone, Copy)]
+        enum VrsChoice {
+            Off,
+            Auto,
+            Adaptive,
+            Rate(i32),
+        }
+        static CHOICE: OnceLock<VrsChoice> = OnceLock::new();
+        let choice = *CHOICE.get_or_init(|| {
+            let raw = std::env::var("LARP_HOST_VRS").unwrap_or_default();
+            let c = match raw.trim().to_ascii_lowercase().as_str() {
+                "1x2" => VrsChoice::Rate(D3D12_SHADING_RATE_1X2.0),
+                "2x1" => VrsChoice::Rate(D3D12_SHADING_RATE_2X1.0),
+                "2x2" | "1" | "on" => VrsChoice::Rate(D3D12_SHADING_RATE_2X2.0),
+                "auto" => VrsChoice::Auto,
+                "adaptive" | "dynamic" => VrsChoice::Adaptive,
+                _ => VrsChoice::Off,
+            };
+            if !matches!(c, VrsChoice::Off) {
+                tracing::info!(mode = raw.trim(), vrs_tier1 = self.vrs_tier1, "host VRS enabled (LARP_HOST_VRS)");
+            }
+            c
+        });
+        if !self.vrs_tier1 {
+            return None;
+        }
+        match choice {
+            VrsChoice::Off => None,
+            VrsChoice::Auto => Some(if self.uma { D3D12_SHADING_RATE_2X2 } else { D3D12_SHADING_RATE_1X2 }),
+            VrsChoice::Adaptive => Some(match ADAPTIVE_VRS_TIER.load(Ordering::Relaxed) {
+                2 => D3D12_SHADING_RATE_2X2,
+                1 => D3D12_SHADING_RATE_1X2,
+                _ => D3D12_SHADING_RATE_1X1,
+            }),
+            VrsChoice::Rate(raw) => Some(D3D12_SHADING_RATE(raw)),
+        }
+    }
+
+    /// Applies Tier-1 hardware VRS to 3D scene passes (`has_depth || rtv_count >= 2`)
+    /// while forcing native `1x1` shading rate on single-RT/UI passes so text stays crisp.
+    pub(crate) fn apply_host_vrs(&self, list: &HostList, has_depth: bool, rtv_count: usize) {
+        if list.compute {
+            return;
+        }
+        let Some(scene_rate) = self.host_vrs_rate() else {
+            return;
+        };
+        let Some(ref list5) = list.list5 else {
+            return;
+        };
+        let target_rate = if has_depth || rtv_count >= 2 {
+            scene_rate
+        } else {
+            D3D12_SHADING_RATE_1X1
+        };
+        if list.vrs_rate.swap(target_rate.0, Ordering::Relaxed) != target_rate.0 {
+            // SAFETY: `list5` is an open graphics command list and `RSSetShadingRate`
+            // with `combiners = None` requires only Tier 1 VRS (`self.vrs_tier1 == true`).
+            unsafe {
+                list5.RSSetShadingRate(target_rate, None);
+            }
+        }
+    }
+
+    /// The host adapter's dedicated video memory in bytes (or effective unified
+    /// pool on UMA iGPUs so streaming budgets are not starved to a 512 MB
+    /// BIOS carve-out). Unlike [`Self::video_memory`]'s budget this does not
+    /// move with other processes or `--card-budget`.
     pub(crate) fn adapter_memory(&self) -> u64 {
+        let apu_on = self.apu_mode_active();
         self.adapter
             .as_ref()
             .and_then(|a| unsafe { a.GetDesc1() }.ok())
-            .map_or(0, |d| d.DedicatedVideoMemory as u64)
+            .map_or(0, |d| {
+                let dedicated = d.DedicatedVideoMemory as u64;
+                if self.uma || apu_on {
+                    let combined = dedicated.saturating_add((d.SharedSystemMemory as u64) / 2);
+                    if apu_on {
+                        combined.min(uma_cap_bytes(total_physical_ram()))
+                    } else {
+                        combined
+                    }
+                } else {
+                    dedicated
+                }
+            })
     }
 
     /// Both of the system's memory groups for this process, in bytes: for
@@ -16693,11 +17116,66 @@ mod prelude_sends_tests {
     }
 }
 
+/// Rolling frame-time state for `LARP_HOST_VRS=adaptive`:
+/// tier `0 = 1x1`, `1 = 1x2`, `2 = 2x2`.
+static ADAPTIVE_VRS_EMA_US: AtomicU32 = AtomicU32::new(0);
+static ADAPTIVE_VRS_TIER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static ADAPTIVE_VRS_HOLD: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn adaptive_vrs_step(ema_us: u32, tier: u8, hold: u8, uma: bool) -> (u8, u8) {
+    // Discrete GPUs target smooth 60+ FPS; UMA APUs target steady 35-45+ FPS.
+    let (up1, up2, down2, down1) = if uma {
+        (22_000, 27_000, 20_500, 17_000)
+    } else {
+        (17_500, 22_500, 15_500, 13_500)
+    };
+    match tier {
+        0 => {
+            if ema_us > up2 {
+                (2, 0)
+            } else if ema_us > up1 {
+                (1, 0)
+            } else {
+                (0, 0)
+            }
+        }
+        1 => {
+            if ema_us > up2 {
+                (2, 0)
+            } else if ema_us < down1 {
+                if hold >= 30 { (0, 0) } else { (1, hold + 1) }
+            } else {
+                (1, 0)
+            }
+        }
+        _ => {
+            if ema_us < down2 {
+                if hold >= 30 { (1, 0) } else { (2, hold + 1) }
+            } else {
+                (2, 0)
+            }
+        }
+    }
+}
+
+fn adaptive_vrs_tick(frame_us: u32, uma: bool) {
+    // Clamp transient pause/load spikes so alt-tab doesn't slam into 2x2 abruptly.
+    let sample = frame_us.clamp(1_000, 100_000);
+    let prev = ADAPTIVE_VRS_EMA_US.load(Ordering::Relaxed);
+    let ema = if prev == 0 { sample } else { (prev * 7 + sample) / 8 };
+    ADAPTIVE_VRS_EMA_US.store(ema, Ordering::Relaxed);
+    let cur_tier = ADAPTIVE_VRS_TIER.load(Ordering::Relaxed);
+    let cur_hold = ADAPTIVE_VRS_HOLD.load(Ordering::Relaxed);
+    let (new_tier, new_hold) = adaptive_vrs_step(ema, cur_tier, cur_hold, uma);
+    ADAPTIVE_VRS_TIER.store(new_tier, Ordering::Relaxed);
+    ADAPTIVE_VRS_HOLD.store(new_hold, Ordering::Relaxed);
+}
+
 #[cfg(test)]
 mod borderless_tests {
     use super::{
-        ASKED_BORDERLESS, ASKED_WINDOWED, Borderless, PerMonitorDpiAwareness, fit_aspect,
-        startup_borderless,
+        ASKED_BORDERLESS, ASKED_WINDOWED, Borderless, PerMonitorDpiAwareness, adaptive_vrs_step,
+        fit_aspect, startup_borderless,
     };
 
     #[test]
@@ -16766,5 +17244,20 @@ mod borderless_tests {
             let after = GetThreadDpiAwarenessContext();
             assert_ne!(AreDpiAwarenessContextsEqual(before, after), 0);
         }
+    }
+
+    #[test]
+    fn adaptive_vrs_scales_with_frametime_and_hysteresis() {
+        // Discrete GPU: crisp 1x1 under 13.5ms, steps up to 1x2 above 17.5ms, 2x2 above 22.5ms.
+        assert_eq!(adaptive_vrs_step(12_000, 0, 0, false), (0, 0));
+        assert_eq!(adaptive_vrs_step(19_000, 0, 0, false), (1, 0));
+        assert_eq!(adaptive_vrs_step(25_000, 1, 0, false), (2, 0));
+        // Steps back down only after 30 sustained fast frames (zero oscillation).
+        assert_eq!(adaptive_vrs_step(14_000, 2, 10, false), (2, 11));
+        assert_eq!(adaptive_vrs_step(14_000, 2, 30, false), (1, 0));
+        assert_eq!(adaptive_vrs_step(12_000, 1, 30, false), (0, 0));
+        // UMA APU uses higher 35-45 FPS thresholds before dropping resolution rate.
+        assert_eq!(adaptive_vrs_step(20_000, 0, 0, true), (0, 0));
+        assert_eq!(adaptive_vrs_step(28_000, 0, 0, true), (2, 0));
     }
 }

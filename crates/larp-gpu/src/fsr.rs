@@ -229,7 +229,7 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
         );
         (Context { runtime: None }, if result == ffx::OK { ffx::ERROR } else { result })
     };
-    let Some(api) = ffx::api() else { return refused("no FidelityFX runtime", ffx::ERROR) };
+    let Some(_api) = ffx::api() else { return refused("no FidelityFX runtime", ffx::ERROR) };
     let Some(mut backend) = ffx::backend() else { return refused("no host device", ffx::ERROR) };
     let version = title_version(desc);
     let mut version_desc = UpscaleVersion { header: Header::new(ffx::CREATE_UPSCALE_VERSION), version: version.unwrap_or(0) };
@@ -243,7 +243,6 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
         max_upscale: title.max_upscale,
         message: Some(message as Message),
     };
-    let mut context: ffx::Context = std::ptr::null_mut();
     // (What the context takes of the card is in no pool of the account:
     // the system's figures around its making say it.)
     let memory = |when| {
@@ -252,13 +251,13 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
         }
     };
     memory("right before the FSR context is made");
-    // SAFETY: the runtime's call with a chain of our descriptions, alive
-    // for the call.
-    let result = unsafe { (api.create)(&mut context, &mut create.header, std::ptr::null()) };
+    let tail = if version.is_some() { &mut version_desc.header } else { &mut backend.header };
+    let created = ffx::create_with_version_fallback(ffx::CREATE_UPSCALE, &mut create.header, tail);
     memory("right after the FSR context is made");
-    if result != ffx::OK || context.is_null() {
-        return refused("the runtime refused it", result);
-    }
+    let mut context = match created {
+        Ok(ctx) => ctx,
+        Err(result) => return refused("the runtime refused all offered FSR versions", result),
+    };
     CREATED.fetch_add(1, Relaxed);
     let running = ffx::provider(&mut context);
     tracing::info!(

@@ -209,8 +209,8 @@ async fn import_runtime(
 }
 
 #[tauri::command]
-async fn check_update() -> Reply<updater::UpdateInfo> {
-    async_runtime::spawn_blocking(|| reply(updater::check()))
+async fn check_update(repo: Option<String>) -> Reply<updater::UpdateInfo> {
+    async_runtime::spawn_blocking(move || reply(updater::check_with_repo(repo.as_deref())))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -220,6 +220,7 @@ async fn install_update(
     app: AppHandle,
     state: State<'_, Launcher>,
     larp_exe: PathBuf,
+    repo: Option<String>,
 ) -> Reply<updater::UpdateInfo> {
     let state = state.inner().clone();
     async_runtime::spawn_blocking(move || {
@@ -230,9 +231,9 @@ async fn install_update(
                 .map_err(|_| anyhow::anyhow!("Another installation or update is already in progress"))?;
             ensure!(
                 !state.runner.busy(),
-                "Stop VODKA before installing an update"
+                "Stop FineWine before installing an update"
             );
-            updater::install_and_restart(&app, &state.base, &larp_exe)
+            updater::install_and_restart_with_repo(&app, &state.base, &larp_exe, repo.as_deref())
         })())
     })
     .await

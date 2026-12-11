@@ -1838,7 +1838,7 @@ impl Store {
 
 /// An explicit launch limit takes precedence over the target-based ceiling.
 fn kept_limit(target: u64, cap: Option<u64>) -> u64 {
-    cap.unwrap_or_else(|| (target / 24).clamp(128 << 20, 512 << 20))
+    cap.unwrap_or_else(|| (target / 16).clamp(192 << 20, 768 << 20))
 }
 
 /// `LARP_KEPT_MIPS_MB=<n>`: an optional override of [`kept_limit`], in MiB.
@@ -3042,9 +3042,9 @@ mod kept_limit_tests {
 
     #[test]
     fn the_mip_ceiling_scales_with_the_target_and_honours_explicit_limits() {
-        assert_eq!(kept_limit(0, None), 128 << 20);
-        assert_eq!(kept_limit(7680 << 20, None), 320 << 20);
-        assert_eq!(kept_limit(u64::MAX, None), 512 << 20);
+        assert_eq!(kept_limit(0, None), 192 << 20);
+        assert_eq!(kept_limit(7680 << 20, None), 480 << 20);
+        assert_eq!(kept_limit(u64::MAX, None), 768 << 20);
         assert_eq!(kept_limit(7680 << 20, Some(0)), 0);
         assert_eq!(kept_limit(7680 << 20, Some(1024 << 20)), 1024 << 20);
     }

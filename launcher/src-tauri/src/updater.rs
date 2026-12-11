@@ -16,11 +16,47 @@ use zip::ZipArchive;
 
 use crate::{config::Config, process};
 
-pub const REPO: &str = "skuza-oss/vodka";
+pub const REPO: &str = "Ultimatreon/finewine-leonida";
+
+/// Resolves the GitHub `owner/repo` slug used by the self-updater.
+/// Priority: launcher config `updaterRepo` -> runtime `FINEWINE_UPDATE_REPO` ->
+/// compile-time `FINEWINE_REPO` -> upstream fallback.
+pub fn resolve_repo(override_repo: Option<&str>) -> String {
+    let valid = |s: &str| {
+        let t = s.trim();
+        let Some((owner, repo)) = t.split_once('/') else {
+            return None;
+        };
+        if !owner.is_empty()
+            && !repo.is_empty()
+            && !repo.contains('/')
+            && [owner, repo].iter().all(|part| {
+                part.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            })
+        {
+            Some(format!("{owner}/{repo}"))
+        } else {
+            None
+        }
+    };
+    if let Some(r) = override_repo.and_then(valid) {
+        return r;
+    }
+    if let Ok(env_r) = std::env::var("FINEWINE_UPDATE_REPO")
+        && let Some(r) = valid(&env_r)
+    {
+        return r;
+    }
+    if let Some(build_r) = option_env!("FINEWINE_REPO").and_then(valid) {
+        return build_r;
+    }
+    REPO.to_owned()
+}
 
 /// Where releases are published. GitHub is asked first; the mirror on
 /// git.gtahub.st (Forgejo, same release JSON shape) is used when GitHub
-/// cannot be reached or its download fails.
+/// cannot be reached or its download fails (only when tracking upstream REPO).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     GitHub,
@@ -35,21 +71,26 @@ impl Source {
         }
     }
 
-    fn latest_api(self) -> String {
+    fn latest_api(self, repo: &str) -> String {
         match self {
-            Source::GitHub => format!("https://api.github.com/repos/{REPO}/releases/latest"),
+            Source::GitHub => format!("https://api.github.com/repos/{repo}/releases/latest"),
             Source::Mirror => "https://git.gtahub.st/api/v1/repos/skuza/vodka/releases/latest".to_owned(),
         }
     }
 
-    fn latest_page(self) -> String {
+    fn latest_page(self, repo: &str) -> String {
         match self {
-            Source::GitHub => format!("https://github.com/{REPO}/releases/latest"),
+            Source::GitHub => format!("https://github.com/{repo}/releases/latest"),
             Source::Mirror => "https://git.gtahub.st/skuza/vodka/releases/latest".to_owned(),
         }
     }
 }
 pub const ASSET_NAME: &str = "vodka-win64.zip";
+pub const ASSET_NAMES: &[&str] = &[
+    "finewine-leonida-win64.zip",
+    "finewine-win64.zip",
+    "vodka-win64.zip",
+];
 pub const CHECKSUMS_NAME: &str = "SHA256SUMS.txt";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -204,7 +245,7 @@ fn http_client(timeout: Duration) -> Result<Client> {
     Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .timeout(timeout)
-        .user_agent(format!("VODKA-Launcher/{CURRENT_VERSION}"))
+        .user_agent(format!("FineWine-Leonida-Launcher/{CURRENT_VERSION}"))
         .build()
         .context("Creating HTTP client for updater")
 }
@@ -230,18 +271,27 @@ fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// The latest release, from GitHub or, when GitHub fails, from the mirror.
-pub fn check() -> Result<UpdateInfo> {
-    match check_source(Source::GitHub) {
+/// The latest release, from GitHub or, when GitHub fails for upstream, from the mirror.
+pub fn check_with_repo(repo_override: Option<&str>) -> Result<UpdateInfo> {
+    let repo = resolve_repo(repo_override);
+    match check_source(Source::GitHub, &repo) {
         Ok(info) => Ok(info),
-        Err(github) => check_source(Source::Mirror).map_err(|mirror| {
+        Err(github) if repo == REPO => check_source(Source::Mirror, &repo).map_err(|mirror| {
             anyhow!("Could not check for updates. GitHub: {github:#}. git.gtahub.st: {mirror:#}")
         }),
+        Err(github) => Err(anyhow!(
+            "Could not check GitHub ({repo}) for FineWine updates: {github:#}"
+        )),
     }
 }
 
-fn check_source(source: Source) -> Result<UpdateInfo> {
-    let url = source.latest_api();
+#[allow(dead_code)]
+pub fn check() -> Result<UpdateInfo> {
+    check_with_repo(None)
+}
+
+fn check_source(source: Source, repo: &str) -> Result<UpdateInfo> {
+    let url = source.latest_api(repo);
     let client = http_client(Duration::from_secs(20))?;
     let mut request = client.get(&url).header("Accept", "application/json");
     if source == Source::GitHub {
@@ -252,7 +302,7 @@ fn check_source(source: Source) -> Result<UpdateInfo> {
     let name = source.name();
     let response = request
         .send()
-        .with_context(|| format!("Checking {name} for VODKA updates"))?;
+        .with_context(|| format!("Checking {name} for FineWine updates"))?;
     ensure!(
         response.status().is_success(),
         "{name} returned HTTP {}",
@@ -268,10 +318,12 @@ fn check_source(source: Source) -> Result<UpdateInfo> {
         .trim()
         .trim_start_matches(['v', 'V'])
         .to_owned();
-    let asset = release
-        .assets
-        .iter()
-        .find(|a| a.name.eq_ignore_ascii_case(ASSET_NAME));
+    let asset = ASSET_NAMES.iter().find_map(|candidate| {
+        release
+            .assets
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case(candidate))
+    });
     let checksums = release
         .assets
         .iter()
@@ -288,7 +340,7 @@ fn check_source(source: Source) -> Result<UpdateInfo> {
             release.name
         },
         release_url: if release.html_url.is_empty() {
-            source.latest_page()
+            source.latest_page(repo)
         } else {
             release.html_url
         },
@@ -321,7 +373,13 @@ fn download_verified_zip(
     let asset_url = info
         .asset_url
         .as_deref()
-        .context("Release is missing vodka-win64.zip")?;
+        .context("Release is missing release ZIP archive")?;
+    let asset_filename = asset_url
+        .rsplit('/')
+        .next()
+        .and_then(|s| s.split('?').next())
+        .filter(|s| s.ends_with(".zip"))
+        .unwrap_or(ASSET_NAME);
     ensure!(
         allowed_update_url(asset_url),
         "Refusing download from an unknown host"
@@ -353,20 +411,21 @@ fn download_verified_zip(
         sums_resp.status()
     );
     let sums_text = sums_resp.text().context("Reading SHA256SUMS.txt")?;
-    let expected_hash = parse_checksum(&sums_text, ASSET_NAME)
-        .with_context(|| format!("SHA256SUMS.txt did not contain a SHA-256 entry for {ASSET_NAME}"))?;
+    let expected_hash = parse_checksum(&sums_text, asset_filename)
+        .or_else(|| parse_checksum(&sums_text, ASSET_NAME))
+        .with_context(|| format!("SHA256SUMS.txt did not contain a SHA-256 entry for {asset_filename}"))?;
 
     emit_progress(
         app,
         "downloading",
-        format!("Downloading VODKA v{}…", info.latest_version),
+        format!("Downloading FineWine v{}…", info.latest_version),
         0,
         info.asset_size,
     );
     let mut response = client
         .get(asset_url)
         .send()
-        .context("Downloading vodka-win64.zip")?;
+        .with_context(|| format!("Downloading {asset_filename}"))?;
     ensure!(
         response.status().is_success(),
         "Update download returned HTTP {}",
@@ -403,7 +462,7 @@ fn download_verified_zip(
             emit_progress(
                 app,
                 "downloading",
-                format!("Downloading VODKA v{}…", info.latest_version),
+                format!("Downloading FineWine v{}…", info.latest_version),
                 downloaded,
                 total,
             );
@@ -423,7 +482,7 @@ fn download_verified_zip(
     let actual_hash = format!("{:x}", hasher.finalize());
     ensure!(
         actual_hash.eq_ignore_ascii_case(&expected_hash),
-        "SHA-256 mismatch for {ASSET_NAME}: expected {expected_hash}, got {actual_hash}"
+        "SHA-256 mismatch for {asset_filename}: expected {expected_hash}, got {actual_hash}"
     );
 
     Ok(temp)
@@ -450,8 +509,8 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     let second = iter.next();
     match (first, second) {
         (
-            "vodka.exe" | "larp.exe" | "vodka-launcher.exe" | "LICENSE" | "README.md"
-            | "CHANGELOG.md",
+            "vodka.exe" | "finewine.exe" | "larp.exe" | "vodka-launcher.exe"
+            | "finewine-launcher.exe" | "LICENSE" | "README.md" | "CHANGELOG.md",
             None,
         ) => Some(clean),
         ("scripts" | "licenses" | "shader-replace", Some(_)) => Some(clean),
@@ -478,7 +537,7 @@ fn write_atomic_file(dest: &Path, bytes: &[u8]) -> Result<()> {
             if dest.exists() {
                 fs::remove_file(dest).with_context(|| {
                     format!(
-                        "Could not replace {} — close VODKA / the game before updating",
+                        "Could not replace {} — close FineWine / the game before updating",
                         dest.display()
                     )
                 })?;
@@ -559,10 +618,10 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
             "Archive member {} exceeded size limit",
             rel.display()
         );
-        if rel == Path::new("vodka-launcher.exe") {
+        if rel == Path::new("vodka-launcher.exe") || rel == Path::new("finewine-launcher.exe") {
             launcher_bytes = Some(bytes);
         } else {
-            if rel == Path::new("vodka.exe") {
+            if rel == Path::new("vodka.exe") || rel == Path::new("finewine.exe") {
                 installed_vodka_exe = true;
             }
             entries.push((rel, bytes));
@@ -571,12 +630,18 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
 
     ensure!(
         !entries.is_empty() || launcher_bytes.is_some(),
-        "Downloaded release archive contained no VODKA files"
+        "Downloaded release archive contained no FineWine files"
     );
 
     // Replace vodka.exe first so if an external game process holds a lock we abort cleanly
     // before touching shader-replace/ or the launcher executable.
-    entries.sort_by_key(|(rel, _)| if rel == Path::new("vodka.exe") { 0 } else { 1 });
+    entries.sort_by_key(|(rel, _)| {
+        if rel == Path::new("vodka.exe") || rel == Path::new("finewine.exe") {
+            0
+        } else {
+            1
+        }
+    });
 
     // Track shipped shader-replace/ files so retired .dxil/.views files left over from
     // older releases are pruned once the new release is written.
@@ -607,11 +672,17 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
     Ok((launcher_bytes, installed_vodka_exe))
 }
 
-/// Download, SHA-256 verify, extract, self-replace, and relaunch VODKA from the latest GitHub Release.
-pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Result<UpdateInfo> {
-    let info = check()?;
+/// Download, SHA-256 verify, extract, self-replace, and relaunch FineWine from the latest GitHub Release.
+pub fn install_and_restart_with_repo(
+    app: &AppHandle,
+    base: &Path,
+    core_exe: &Path,
+    repo_override: Option<&str>,
+) -> Result<UpdateInfo> {
+    let repo = resolve_repo(repo_override);
+    let info = check_with_repo(repo_override)?;
     if !info.update_available {
-        bail!("VODKA v{} is already up to date", info.current_version);
+        bail!("FineWine v{} is already up to date", info.current_version);
     }
 
     let current_exe = std::env::current_exe().context("Locating current launcher executable")?;
@@ -620,21 +691,21 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Res
             .parent()
             .map(Path::to_owned)
             .or_else(|| current_exe.parent().map(Path::to_owned))
-            .context("Could not determine VODKA install directory")?
+            .context("Could not determine FineWine install directory")?
     } else {
         current_exe
             .parent()
             .map(Path::to_owned)
-            .context("Could not determine VODKA install directory")?
+            .context("Could not determine FineWine install directory")?
     };
 
     let client = http_client(Duration::from_secs(300))?;
     let temp = match download_verified_zip(app, &client, &info, &install_dir) {
         Ok(temp) => temp,
         // GitHub answered the check but the download failed: take the same
-        // version from the mirror, verified against the mirror's checksums.
-        Err(github) if info.source == Source::GitHub.name() => {
-            let mirror = check_source(Source::Mirror).map_err(|e| {
+        // version from the mirror when tracking upstream REPO.
+        Err(github) if info.source == Source::GitHub.name() && repo == REPO => {
+            let mirror = check_source(Source::Mirror, &repo).map_err(|e| {
                 anyhow!("Download from GitHub failed ({github:#}); the mirror could not be reached either ({e:#})")
             })?;
             ensure!(
@@ -650,7 +721,7 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Res
     emit_progress(
         app,
         "installing",
-        format!("Installing VODKA v{}…", info.latest_version),
+        format!("Installing FineWine v{}…", info.latest_version),
         0,
         None,
     );
@@ -685,7 +756,7 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Res
     emit_progress(
         app,
         "restarting",
-        format!("Updated to v{} — restarting VODKA…", info.latest_version),
+        format!("Updated to v{} — restarting FineWine…", info.latest_version),
         0,
         None,
     );
@@ -786,7 +857,7 @@ mod tests {
     #[test]
     #[ignore]
     fn mirror_release_is_usable() {
-        let info = check_source(Source::Mirror).expect("mirror answers");
+        let info = check_source(Source::Mirror, REPO).expect("mirror answers");
         assert_eq!(info.source, "git.gtahub.st");
         assert!(info.asset_url.as_deref().is_some_and(allowed_update_url));
         assert!(info.checksums_url.as_deref().is_some_and(allowed_update_url));

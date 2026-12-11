@@ -52,8 +52,12 @@ pub extern "system" fn GetModuleFileNameW(module: *mut c_void, out: *mut u16, si
     let Some(path) = title_path(module) else {
         return host::get_module_file_name_w(module, out, size);
     };
+    if out.is_null() || size == 0 {
+        host::set_last_error(ERROR_INSUFFICIENT_BUFFER);
+        return 0;
+    }
     let wide: Vec<u16> = path.encode_utf16().collect();
-    // SAFETY: the title passes a buffer of `size` characters.
+    // SAFETY: `out` is non-null and `size > 0` characters per caller contract.
     copy_truncated(&wide, unsafe {
         std::slice::from_raw_parts_mut(out, size as usize)
     })
@@ -64,7 +68,11 @@ pub extern "system" fn GetModuleFileNameA(module: *mut c_void, out: *mut u8, siz
     let Some(path) = title_path(module) else {
         return host::get_module_file_name_a(module, out, size);
     };
-    // SAFETY: the title passes a buffer of `size` bytes.
+    if out.is_null() || size == 0 {
+        host::set_last_error(ERROR_INSUFFICIENT_BUFFER);
+        return 0;
+    }
+    // SAFETY: `out` is non-null and `size > 0` bytes per caller contract.
     copy_truncated(path.as_bytes(), unsafe {
         std::slice::from_raw_parts_mut(out, size as usize)
     })

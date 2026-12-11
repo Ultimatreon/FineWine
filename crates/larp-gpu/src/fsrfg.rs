@@ -27,6 +27,7 @@
 //! of its presenting side.
 
 use std::ffi::c_void;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct3D12::{ID3D12GraphicsCommandList, ID3D12Resource};
@@ -169,6 +170,17 @@ pub(crate) fn flags(depth_inverted: bool, vectors_jittered: bool, vectors_at_out
     flags
 }
 
+fn parse_allow_async(value: &str) -> bool {
+    matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
+}
+
+/// `LARP_FSR_FG_ASYNC=1` lets AMD FidelityFX run optical-flow/frame interpolation
+/// asynchronously on compute alongside the next frame's start.
+fn allow_async() -> bool {
+    static ALLOW_ASYNC: OnceLock<bool> = OnceLock::new();
+    *ALLOW_ASYNC.get_or_init(|| std::env::var("LARP_FSR_FG_ASYNC").ok().is_some_and(|v| parse_allow_async(&v)))
+}
+
 /// The swap chain's colour space is left at DXGI's default, which for a
 /// half-float picture is linear scRGB: the one picture format of ours that
 /// is high dynamic range.
@@ -264,13 +276,12 @@ impl Context {
             max_render: render,
             format: ffx::surface_format(format),
         };
-        let mut handle: ffx::Context = std::ptr::null_mut();
-        // SAFETY: a chain of descriptions that live until the call returns;
-        // no allocation callbacks.
-        let result = unsafe { (api.create)(&mut handle, &mut desc.header, std::ptr::null()) };
-        if result != OK || handle.is_null() {
-            return Err(format!("the context could not be made (FidelityFX {result})"));
-        }
+        let mut handle = ffx::create_with_version_fallback(
+            ffx::CREATE_FRAMEGENERATION,
+            &mut desc.header,
+            &mut backend.header,
+        )
+        .map_err(|result| format!("the context could not be made (FidelityFX {result})"))?;
         let provider = ffx::provider(&mut handle).unwrap_or_else(|| "?".to_owned());
         let mut usage = MemoryUsage::default();
         let mut query = MemoryQuery { header: Header::new(ffx::QUERY_FRAMEGENERATION_GPU_MEMORY_USAGE), usage: &mut usage };
@@ -294,7 +305,7 @@ impl Context {
             generation_callback: std::ptr::null(),
             generation_callback_context: std::ptr::null_mut(),
             enabled: true,
-            allow_async: false,
+            allow_async: allow_async(),
             hudless: Resource::NONE,
             flags: NO_SWAP_CHAIN,
             only_generated: false,
@@ -355,5 +366,19 @@ impl Context {
             return Err(format!("the generation returned FidelityFX {result}"));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_allow_async;
+
+    #[test]
+    fn fsr_fg_async_parses_truthy_values() {
+        assert!(parse_allow_async("1"));
+        assert!(parse_allow_async("TRUE"));
+        assert!(parse_allow_async(" on "));
+        assert!(!parse_allow_async("0"));
+        assert!(!parse_allow_async("off"));
     }
 }

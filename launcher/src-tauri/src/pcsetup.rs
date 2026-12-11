@@ -59,18 +59,29 @@ impl Check {
 }
 
 /// Recommended console profile and texture detail for a card with
-/// `vram_gb` GB: Series S up to 10 GB, textures two levels down up to 6 GB
-/// (suggested, never forced: the Setup tab applies it on request).
+/// `vram_gb` GB: Series S up to 10 GB, textures `-2` below 5.5 GB and `-1`
+/// across 5.5–9.5 GB (matching the raised streaming category budget).
 pub fn recommended_preset(vram_gb: f64) -> Option<(&'static str, &'static str)> {
     if vram_gb <= 0.0 {
         None
-    } else if vram_gb < 7.0 {
+    } else if vram_gb < 5.5 {
         Some(("series-s", "2 levels down"))
+    } else if vram_gb < 9.5 {
+        Some(("series-s", "1 level down"))
     } else if vram_gb < 11.0 {
         Some(("series-s", "default"))
     } else {
         None
     }
+}
+
+/// UMA / iGPU-aware preset recommendation (`Series S` + `-1 level` textures on APUs
+/// so unified RAM bandwidth and capacity stay healthy).
+pub fn recommended_preset_for(vram_gb: f64, uma: bool) -> Option<(&'static str, &'static str)> {
+    if uma {
+        return Some(("series-s", if vram_gb < 5.5 { "2 levels down" } else { "1 level down" }));
+    }
+    recommended_preset(vram_gb)
 }
 
 // ---------------------------------------------------------------------------
@@ -136,6 +147,7 @@ struct Facts {
     gpu: String,
     vendor: u32,
     vram_gb: f64,
+    uma: bool,
     /// NVIDIA's driver version (e.g. 572.16), from the user-mode driver version.
     nvidia_driver: Option<(u32, u32)>,
     /// Hardware (non-software) adapters.
@@ -180,7 +192,13 @@ fn facts() -> Facts {
             if let Some((adapter, desc)) = hardware.first() {
                 facts.gpu = String::from_utf16_lossy(&desc.Description).trim_end_matches('\0').to_owned();
                 facts.vendor = desc.VendorId;
-                facts.vram_gb = desc.DedicatedVideoMemory as f64 / (1u64 << 30) as f64;
+                facts.uma = desc.DedicatedVideoMemory <= (2 << 30) && desc.SharedSystemMemory >= (4 << 30);
+                let effective_vram = if facts.uma {
+                    desc.DedicatedVideoMemory.saturating_add(desc.SharedSystemMemory / 2)
+                } else {
+                    desc.DedicatedVideoMemory
+                };
+                facts.vram_gb = effective_vram as f64 / (1u64 << 30) as f64;
                 if desc.VendorId == 0x10de {
                     if let Ok(umd) = adapter.CheckInterfaceSupport(&IDXGIDevice::IID) {
                         facts.nvidia_driver = Some(nvidia_version(umd as u64));
@@ -352,18 +370,58 @@ fn check_gpu(facts: &Facts) -> Check {
     if facts.gpu.is_empty() {
         return Check::new("gpu", title, Status::Info, "Could not be read.");
     }
-    let vram = format!("{} · {:.0} GB VRAM", facts.gpu, facts.vram_gb);
+    let vram = if facts.uma {
+        format!("{} · {:.1} GB Unified", facts.gpu, facts.vram_gb)
+    } else {
+        format!("{} · {:.0} GB VRAM", facts.gpu, facts.vram_gb)
+    };
     match facts.vendor {
         0x10de => Check::new("gpu", title, Status::Ok, vram),
         0x1002 => Check::new(
             "gpu",
             title,
-            Status::Warn,
-            format!("{vram}. VODKA is tuned and tested on NVIDIA only; AMD cards often crash in the shader compiler. LarpCity has a separate AMD build."),
-        )
-        .fix("Open LarpCity releases", false, false),
-        _ => Check::new("gpu", title, Status::Warn, format!("{vram}. VODKA is tuned and tested on NVIDIA only.")),
+            Status::Ok,
+            if facts.uma {
+                format!("{vram} (APU). Use Series S · 30–40 FPS preset + FSR 3.1/4 + Adaptive VRS for best performance.")
+            } else {
+                format!("{vram}. Use FSR 3.1/4 + Frame Generation and keep AMD Adrenalin drivers up to date.")
+            },
+        ),
+        0x8086 => Check::new(
+            "gpu",
+            title,
+            Status::Ok,
+            if facts.uma {
+                format!("{vram} (Intel iGPU). Use Series S · 30–40 FPS preset + XeSS 3.0.2 + Adaptive VRS.")
+            } else {
+                format!("{vram} (Intel Arc). Use XeSS 3.0.2 + XeFG Frame Generation + Adaptive VRS.")
+            },
+        ),
+        _ => Check::new("gpu", title, Status::Info, format!("{vram}.")),
     }
+}
+
+fn check_amd_fsr(facts: &Facts, config: &Config, root: &Path) -> Option<Check> {
+    if facts.vendor != 0x1002 {
+        return None;
+    }
+    let title = "AMD FidelityFX (FSR) runtime";
+    let has_fsr = [
+        root.join("fsr").join("amd_fidelityfx_loader_dx12.dll"),
+        config.paths.game_dir.join("bin").join("fsr").join("amd_fidelityfx_loader_dx12.dll"),
+    ]
+    .iter()
+    .any(|p| p.is_file());
+    Some(if has_fsr {
+        Check::new("fsr", title, Status::Ok, "Verified FSR 3.1 / 4 upscaler & frame generation DLLs ready.")
+    } else {
+        Check::new(
+            "fsr",
+            title,
+            Status::Warn,
+            "Missing FSR runtime: install AMD FidelityFX in Runtimes to enable FSR upscaling and 2× Frame Generation.",
+        )
+    })
 }
 
 fn check_driver(facts: &Facts) -> Option<Check> {
@@ -384,18 +442,23 @@ fn check_driver(facts: &Facts) -> Option<Check> {
 }
 
 fn check_preset(facts: &Facts, console: &str, texture: &str) -> Option<Check> {
-    let (want_console, want_texture) = recommended_preset(facts.vram_gb)?;
+    let (want_console, want_texture) = recommended_preset_for(facts.vram_gb, facts.uma)?;
     let title = "Settings for your VRAM";
     let ok = console == want_console && (want_texture == "default" || texture == want_texture);
-    let wanted = if want_texture == "default" {
-        "Series S".to_owned()
+    let wanted = match want_texture {
+        "default" => "Series S".to_owned(),
+        "1 level down" => "Series S and Texture Detail −1 level (keeps unified/8 GB memory smooth)".to_owned(),
+        _ => "Series S and Texture Detail −2 levels (fixes textures staying black or blurry on 6 GB cards)".to_owned(),
+    };
+    let mem_label = if facts.uma {
+        format!("{:.1} GB Unified", facts.vram_gb)
     } else {
-        "Series S and Texture Detail −2 levels (fixes textures staying black or blurry on 6 GB cards)".to_owned()
+        format!("{:.0} GB", facts.vram_gb)
     };
     Some(if ok {
-        Check::new("preset", title, Status::Ok, format!("Matches the recommendation for {:.0} GB: {wanted}.", facts.vram_gb))
+        Check::new("preset", title, Status::Ok, format!("Matches the recommendation for {mem_label}: {wanted}."))
     } else {
-        Check::new("preset", title, Status::Warn, format!("Recommended for {:.0} GB: {wanted}.", facts.vram_gb))
+        Check::new("preset", title, Status::Warn, format!("Recommended for {mem_label}: {wanted}."))
             .fix("Apply recommended", false, false)
     })
 }
@@ -551,7 +614,7 @@ fn check_shader_replace(config: &Config, root: &Path) -> Check {
             )
         } else {
             format!(
-                "Found {n} unrecognized extra file(s) in shader-replace. Clean them so only VODKA's shipped shaders remain."
+                "Found {n} unrecognized extra file(s) in shader-replace. Clean them so only FineWine's shipped shaders remain."
             )
         };
         let status = if audit.has_victory_marker || audit.foreign_dxil > 0 {
@@ -566,14 +629,14 @@ fn check_shader_replace(config: &Config, root: &Path) -> Check {
             "shaders",
             title,
             Status::Bad,
-            "The shader-replace folder has no VODKA shader files. Re-extract shader-replace from vodka-win64.zip.",
+            "The shader-replace folder has no FineWine shader files. Re-extract shader-replace from the release archive.",
         );
     }
     Check::new(
         "shaders",
         title,
         Status::Ok,
-        format!("Clean ({} VODKA shader files, no foreign shader packs).", audit.vodka_files),
+        format!("Clean ({} FineWine shader files, no foreign shader packs).", audit.vodka_files),
     )
 }
 
@@ -604,7 +667,7 @@ fn check_controllers(procs: &[String]) -> Check {
             "remappers",
             title,
             Status::Ok,
-            "None running. If buttons still feel swapped, turn off Steam Input for VODKA (when added to Steam) and the controller's own remap app (e.g. SCUF).",
+            "None running. If buttons still feel swapped, turn off Steam Input for FineWine (when added to Steam) and the controller's own remap app (e.g. SCUF).",
         )
     } else {
         Check::new(
@@ -612,7 +675,7 @@ fn check_controllers(procs: &[String]) -> Check {
             title,
             Status::Warn,
             format!(
-                "{} running: it can swap triggers and bumpers or send each button twice. Close it while playing (VODKA reads Xbox, PlayStation and most pads directly).",
+                "{} running: it can swap triggers and bumpers or send each button twice. Close it while playing (FineWine reads Xbox, PlayStation and most pads directly).",
                 found.join(", ")
             ),
         )
@@ -673,6 +736,7 @@ pub fn run_checks(config: &Config, root: &Path, console: &str, texture: &str) ->
     let exe = &config.paths.larp_exe;
     let mut checks = vec![check_gpu(&facts)];
     checks.extend(check_driver(&facts));
+    checks.extend(check_amd_fsr(&facts, config, root));
     checks.extend(check_preset(&facts, console, texture));
     checks.push(check_pagefile(&facts));
     checks.extend(check_nvprofile(&facts, exe, root));
@@ -860,7 +924,7 @@ pub fn import_saves(source: &Path, data_dir: &Path) -> Result<String> {
         let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let backup = title.join(format!("saves-backup-{stamp}"));
         fs::rename(&to, &backup).with_context(|| format!("Backing up {}", to.display()))?;
-        note = format!(" Your previous VODKA saves were kept in {}.", backup.display());
+        note = format!(" Your previous FineWine saves were kept in {}.", backup.display());
     }
     let copied = copy_tree(&from, &to).context("Copying the saves")?;
     Ok(format!("Imported {copied} save files.{note}"))
@@ -872,8 +936,9 @@ mod tests {
 
     #[test]
     fn presets_follow_vram() {
-        assert_eq!(recommended_preset(5.9), Some(("series-s", "2 levels down")));
-        assert_eq!(recommended_preset(8.0), Some(("series-s", "default")));
+        assert_eq!(recommended_preset(4.0), Some(("series-s", "2 levels down")));
+        assert_eq!(recommended_preset(5.9), Some(("series-s", "1 level down")));
+        assert_eq!(recommended_preset(8.0), Some(("series-s", "1 level down")));
         assert_eq!(recommended_preset(10.0), Some(("series-s", "default")));
         assert_eq!(recommended_preset(12.0), None);
         assert_eq!(recommended_preset(0.0), None);

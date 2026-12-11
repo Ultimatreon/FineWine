@@ -251,6 +251,54 @@ fn parse_hex_rgb(value: &str) -> Option<[u8; 3]> {
 }
 
 impl OverlayPalette {
+    const LEONIDA: Self = Self {
+        bg: [0x0c, 0x09, 0x14],
+        bg_elevated: [0x14, 0x0f, 0x21],
+        surface: [0x1d, 0x16, 0x30],
+        surface_hover: [0x29, 0x20, 0x42],
+        border: [0x32, 0x27, 0x4e],
+        border_strong: [0x53, 0x41, 0x7e],
+        fg: [0xf7, 0xf2, 0xfa],
+        fg_muted: [0xb9, 0xac, 0xcb],
+        fg_subtle: [0x7e, 0x70, 0x96],
+        accent: [0xff, 0x5e, 0x97],
+        ok: [0x2d, 0xe2, 0xd6],
+        warn: [0xff, 0xb3, 0x47],
+        danger: [0xff, 0x5c, 0x7c],
+    };
+
+    const VICE_KEYS: Self = Self {
+        bg: [0x07, 0x11, 0x1a],
+        bg_elevated: [0x0d, 0x1b, 0x28],
+        surface: [0x13, 0x26, 0x38],
+        surface_hover: [0x1b, 0x35, 0x4d],
+        border: [0x21, 0x40, 0x5c],
+        border_strong: [0x36, 0x68, 0x94],
+        fg: [0xee, 0xf7, 0xff],
+        fg_muted: [0x9d, 0xc0, 0xd9],
+        fg_subtle: [0x62, 0x84, 0xa1],
+        accent: [0x22, 0xd3, 0xee],
+        ok: [0x34, 0xd3, 0x99],
+        warn: [0xfb, 0xbf, 0x24],
+        danger: [0xf8, 0x71, 0x71],
+    };
+
+    const EVERGLADES: Self = Self {
+        bg: [0x0b, 0x10, 0x0d],
+        bg_elevated: [0x12, 0x1a, 0x15],
+        surface: [0x1a, 0x25, 0x1e],
+        surface_hover: [0x24, 0x33, 0x2a],
+        border: [0x2b, 0x3c, 0x31],
+        border_strong: [0x45, 0x60, 0x4e],
+        fg: [0xf1, 0xf5, 0xf2],
+        fg_muted: [0xa1, 0xb3, 0xa6],
+        fg_subtle: [0x68, 0x7d, 0x6e],
+        accent: [0xf5, 0x9e, 0x0b],
+        ok: [0x4a, 0xde, 0x80],
+        warn: [0xfa, 0xcc, 0x15],
+        danger: [0xf8, 0x71, 0x71],
+    };
+
     const EMBER: Self = Self {
         bg: [0x0c, 0x0b, 0x0a],
         bg_elevated: [0x14, 0x12, 0x10],
@@ -349,6 +397,9 @@ impl OverlayPalette {
 
     fn from_preset(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
+            "leonida" => Some(Self::LEONIDA),
+            "vice-keys" => Some(Self::VICE_KEYS),
+            "everglades" => Some(Self::EVERGLADES),
             "ember" => Some(Self::EMBER),
             "obsidian" => Some(Self::OBSIDIAN),
             "paper" => Some(Self::PAPER),
@@ -943,6 +994,9 @@ mod theme_tests {
 
     #[test]
     fn overlay_palette_parses_presets_and_token_overrides() {
+        assert_eq!(OverlayPalette::parse("leonida"), OverlayPalette::LEONIDA);
+        assert_eq!(OverlayPalette::parse("vice-keys"), OverlayPalette::VICE_KEYS);
+        assert_eq!(OverlayPalette::parse("everglades"), OverlayPalette::EVERGLADES);
         assert_eq!(OverlayPalette::parse("ember"), OverlayPalette::EMBER);
         assert_eq!(OverlayPalette::parse("paper"), OverlayPalette::PAPER);
         assert_eq!(OverlayPalette::parse("ink"), OverlayPalette::INK);

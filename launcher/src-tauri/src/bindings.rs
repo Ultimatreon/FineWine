@@ -96,7 +96,7 @@ impl Default for Bindings {
             ("MoveLeft", &["A"][..]),
             ("MoveRight", &["D"][..]),
             // Default is empty because A = Shift, Enter maps Shift directly to
-            // Run/Sprint on GTA VI's Classic scheme without crouching.
+            // Run/Sprint on the title's Classic scheme without crouching.
             ("Sprint", &[][..]),
             ("RT", &["Mouse1"][..]),
             ("LT", &["Mouse2"][..]),

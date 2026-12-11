@@ -259,6 +259,14 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_NO_TEARING",
     "LARP_VSYNC",
     "LARP_ASYNC_COMPUTE",
+    "LARP_HOST_VRS",
+    "LARP_MAX_ANISO",
+    "LARP_HOST_FLOAT",
+    "LARP_QUEUE_PRIORITY",
+    "LARP_MAX_FRAME_LATENCY",
+    "LARP_FSR_FG_ASYNC",
+    "LARP_AMD_MODE",
+    "LARP_APU_MODE",
     "LARP_WEATHER_FIX",
     "LARP_DS_TRIGGERS",
     "LARP_DS_HAPTICS",
@@ -284,7 +292,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     let paths = &config.paths;
     ensure!(
         !config::is_launcher_exe(&paths.larp_exe),
-        "VODKA Executable is set to vodka-launcher.exe (the launcher itself). Select vodka.exe in Settings -> Game & Paths."
+        "FineWine Core is set to vodka-launcher.exe (the launcher itself). Select vodka.exe in Settings -> Game & Paths."
     );
     let mut child = command(&paths.larp_exe);
     child.current_dir(root);
@@ -315,22 +323,32 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         .env("LARP_GAME_DIR", &paths.game_dir)
         .env("LARP_CACHE_DIR", &paths.cache_dir);
     let source_shaders = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
+    let bundled_shaders = [root.join("shader-replace"), source_shaders]
+        .into_iter()
+        .find(|path| path.is_dir());
     let shader_replace = if !paths.shader_replace.as_os_str().is_empty() {
-        if !paths.shader_replace.is_dir() {
-            anyhow::bail!(
-                "The configured shader-replace folder does not exist: {}. Extract the full vodka-win64.zip archive or fix Shader Replacements in Settings -> Advanced.",
-                paths.shader_replace.display()
-            );
+        let mut dirs = Vec::new();
+        for dir in std::env::split_paths(&paths.shader_replace).filter(|p| !p.as_os_str().is_empty()) {
+            if !dir.is_dir() {
+                anyhow::bail!(
+                    "The configured shader-replace folder does not exist: {}. Extract the full finewine-leonida-win64.zip archive or fix Shader Replacements in Settings.",
+                    dir.display()
+                );
+            }
+            dirs.push(dir);
         }
-        Some(paths.shader_replace.clone())
+        if let Some(bundled) = bundled_shaders
+            && !dirs.iter().any(|d| d == &bundled)
+        {
+            dirs.push(bundled);
+        }
+        std::env::join_paths(dirs).ok()
     } else {
-        [root.join("shader-replace"), source_shaders]
-            .into_iter()
-            .find(|path| path.is_dir())
+        bundled_shaders.map(|p| p.into_os_string())
     };
     let Some(dir) = shader_replace else {
         anyhow::bail!(
-            "Missing 'shader-replace' folder next to vodka.exe ({}). Extract the full vodka-win64.zip archive (including the shader-replace folder) into one folder, not just the .exe files.",
+            "Missing 'shader-replace' folder next to vodka.exe ({}). Extract the full finewine-leonida-win64.zip archive (including the shader-replace folder) into one folder, not just the .exe files.",
             root.join("shader-replace").display()
         );
     };
@@ -473,6 +491,42 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if !launch.async_compute {
         child.env("LARP_ASYNC_COMPUTE", "0");
     }
+    if !launch.host_vrs.is_empty() && launch.host_vrs != "off" {
+        child.env("LARP_HOST_VRS", &launch.host_vrs);
+    }
+    if !launch.max_aniso.is_empty() && launch.max_aniso != "default" {
+        child.env("LARP_MAX_ANISO", &launch.max_aniso);
+    }
+    if launch.host_float {
+        child.env("LARP_HOST_FLOAT", "1");
+    }
+    if !launch.queue_priority.is_empty() && launch.queue_priority != "high" {
+        child.env("LARP_QUEUE_PRIORITY", &launch.queue_priority);
+    }
+    if !launch.max_frame_latency.is_empty() && launch.max_frame_latency != "auto" {
+        child.env("LARP_MAX_FRAME_LATENCY", &launch.max_frame_latency);
+    }
+    if launch.fsr_fg_async {
+        child.env("LARP_FSR_FG_ASYNC", "1");
+    }
+    match launch.amd_mode.as_str() {
+        "on" => {
+            child.env("LARP_AMD_MODE", "1");
+        }
+        "off" => {
+            child.env("LARP_AMD_MODE", "0");
+        }
+        _ => {}
+    }
+    match launch.apu_mode.as_str() {
+        "on" => {
+            child.env("LARP_APU_MODE", "1");
+        }
+        "off" => {
+            child.env("LARP_APU_MODE", "0");
+        }
+        _ => {}
+    }
     if launch.weather_fix {
         child.env("LARP_WEATHER_FIX", "1");
     }
@@ -492,6 +546,15 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
     if let Some(bias) = launch.mip_bias {
         child.env("LARP_MIP_BIAS", bias.to_string());
+    } else {
+        let up = saved_settings.get("upscaler").map(String::as_str);
+        if up != Some("off") {
+            let mode = match up {
+                Some("dlss") => "auto",
+                _ => "auto-soft",
+            };
+            child.env("LARP_MIP_BIAS", mode);
+        }
     }
     if let Some(mb) = launch.kept_mips_mb {
         child.env("LARP_KEPT_MIPS_MB", mb.to_string());
@@ -932,7 +995,7 @@ fn diagnose_panic(kind: Kind, code: Option<i32>, panic: &str) -> String {
         at.push('…');
     }
     format!(
-        "{} stopped on an internal VODKA error{code}: {at}. Update VODKA to the latest version; if it still happens, report it on GitHub with your logs (Console → Open Logs Folder).",
+        "{} stopped on an internal FineWine error{code}: {at}. Update FineWine to the latest version; if it still happens, report it on GitHub with your logs (Console → Open Logs Folder).",
         kind.label()
     )
 }
@@ -989,7 +1052,7 @@ fn diagnose_exit_code(kind: Kind, code: Option<i32>, crash_tail: &str) -> String
         }
         0xE06D_7363 => diagnose_cpp_exception(kind, crash_tail),
         78 => {
-            "Unsupported GPU (exit 78): Your GPU does not support DirectX 12 Hardware Ray Tracing (DXR), which GTA VI requires (RTX 20-series / RX 6000-series or newer).".into()
+            "Unsupported GPU (exit 78): Your GPU does not support DirectX 12 Hardware Ray Tracing (DXR), which this Xbox Series title requires (RTX 20-series / RX 6000-series / RDNA 2+ or newer).".into()
         }
         _ => format!("{} ended with exit code {raw} ({hex:#010x})", kind.label()),
     }
@@ -1065,7 +1128,7 @@ mod tests {
             Some(101),
             "panicked at crates\\larp-shader\\src\\emit\\bitcode\\opt.rs:4211:27:",
         );
-        assert!(text.contains("internal VODKA error (0x00000065)"));
+        assert!(text.contains("internal FineWine error (0x00000065)"));
         assert!(text.contains("opt.rs:4211"));
         assert!(!text.contains("VRAM"));
     }
@@ -1236,6 +1299,14 @@ mod tests {
         launch.mip_bias = Some(-0.5);
         launch.kept_mips_mb = Some(1024);
         launch.dstorage_cache_gb = Some(4);
+        launch.host_vrs = "auto".into();
+        launch.max_aniso = "auto".into();
+        launch.host_float = true;
+        launch.queue_priority = "realtime".into();
+        launch.max_frame_latency = "1".into();
+        launch.fsr_fg_async = true;
+        launch.amd_mode = "on".into();
+        launch.apu_mode = "on".into();
         let child = prepare_command(&config, &root, Kind::Play).unwrap();
         let set: Vec<String> = child
             .get_envs()
@@ -1243,7 +1314,21 @@ mod tests {
             .map(|(key, _)| key.to_string_lossy().to_ascii_uppercase())
             .filter(|key| key.starts_with("LARP_"))
             .collect();
-        for key in ["LARP_RESOLUTION", "LARP_NO_TEARING", "LARP_MIP_BIAS", "LARP_KEPT_MIPS_MB", "LARP_DSTORAGE_CACHE_GB"] {
+        for key in [
+            "LARP_RESOLUTION",
+            "LARP_NO_TEARING",
+            "LARP_MIP_BIAS",
+            "LARP_KEPT_MIPS_MB",
+            "LARP_DSTORAGE_CACHE_GB",
+            "LARP_HOST_VRS",
+            "LARP_MAX_ANISO",
+            "LARP_HOST_FLOAT",
+            "LARP_QUEUE_PRIORITY",
+            "LARP_MAX_FRAME_LATENCY",
+            "LARP_FSR_FG_ASYNC",
+            "LARP_AMD_MODE",
+            "LARP_APU_MODE",
+        ] {
             assert!(set.iter().any(|k| k == key), "{key} not set by the test launch");
         }
         for key in &set {

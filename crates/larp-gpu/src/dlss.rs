@@ -708,8 +708,11 @@ fn rr_runtime_present(model: Option<&str>) -> bool {
 /// Err: why DLSS is not used.
 pub fn prepare() -> Result<String, String> {
     let _zone = larp_tracy::zone!("upscaler: prepare");
-    crate::streamline::load_dlss_int8();
     let host = crate::host::host().ok_or("no host D3D12 device")?;
+    if host.amd_mode_active() || !host.is_nvidia() {
+        return Err("skipped (AMD Native / non-NVIDIA GPU)".to_owned());
+    }
+    crate::streamline::load_dlss_int8();
     let (module, core) = load_core()?;
     let init = export(module, c"NVSDK_NGX_D3D12_Init_ProjectID")?;
     let get_capability = export(module, c"NVSDK_NGX_D3D12_GetCapabilityParameters")?;

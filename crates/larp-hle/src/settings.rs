@@ -170,12 +170,18 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             .parse::<f64>()
             .ok()
             .filter(|v| (0.33..=1.0).contains(v)),
-        Target::Field { .. } => text
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|r| (1..=1000).contains(r))
-            .map(f64::from),
+        Target::Field { .. } => {
+            let trimmed = text.trim();
+            if s.key == "frame_rate" && (trimmed.eq_ignore_ascii_case("uncapped") || trimmed.eq_ignore_ascii_case("unlimited") || trimmed == "0") {
+                Some(0.0)
+            } else {
+                trimmed
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|r| (1..=1000).contains(r))
+                    .map(f64::from)
+            }
+        }
         // One of the option's own values, by its text, or its number; off
         // also leaves the title's upscaler unhooked
         // (`larp_gpu::dlss::wanted`).
@@ -282,6 +288,9 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Hdr => larp_gpu::hdr::ask_hdr(value.is_some_and(|v| v >= 0.5)),
         Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
+        Target::Field { at: 0x660, .. } => {
+            larp_gpu::frame::set_host_fps_override(value.map(|v| v.round() as u32));
+        }
         Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => {}
     }
 }
@@ -1015,7 +1024,7 @@ pub unsafe fn asking(manager: usize) {
         std::ptr::copy_nonoverlapping((manager + m.current_at) as *const u8, block, BLOCK_SIZE)
     };
     let mut given = Vec::new();
-    let mut live_frame_rate: Option<Option<u32>> = None;
+    let mut live_frame_rate: Option<(Option<u32>, Option<u32>)> = None;
     let mut recalc_draw_scale = false;
     for o in &mut s.opts {
         let Some(pick) = o.queued.take() else {
@@ -1035,13 +1044,14 @@ pub unsafe fn asking(manager: usize) {
             unsafe { put(block, o.def.target, v) };
             given.push(format!("{}={}", o.def.key, o.number(v)));
             if o.def.key == "frame_rate" {
-                live_frame_rate = Some(Some(v.round() as u32));
+                let fps = v.round() as u32;
+                live_frame_rate = Some((Some(fps), pick.map(|_| fps)));
             }
             if is_draw_scale_controlled(o.def.key) && pick.is_none() {
                 recalc_draw_scale = true;
             }
         } else if o.def.key == "frame_rate" {
-            live_frame_rate = Some(None);
+            live_frame_rate = Some((None, None));
         }
     }
     if recalc_draw_scale {
@@ -1054,8 +1064,9 @@ pub unsafe fn asking(manager: usize) {
     if given.is_empty() {
         return;
     }
-    if let Some(fps) = live_frame_rate {
-        larp_gpu::frame::apply_live_fps(fps);
+    if let Some((live_fps, persistent_fps)) = live_frame_rate {
+        larp_gpu::frame::set_host_fps_override(persistent_fps);
+        larp_gpu::frame::apply_live_fps(live_fps);
     }
     // SAFETY: the manager's vtable and its set slot (the table); the set
     // reads the copy (frame_settings_copy into its pending block) and does

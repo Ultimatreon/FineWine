@@ -36,6 +36,75 @@ export const CORE_TOKEN_KEYS = ['bg', 'surface', 'fg', 'accent'] as const
 
 export const PALETTE_PRESETS: PalettePreset[] = [
   {
+    id: 'leonida',
+    backendPreset: 'leonida',
+    name: 'Leonida Sunset',
+    tagline: 'Vice sunset magenta, twilight plum & Keys teal',
+    scheme: 'dark',
+    tokens: {
+      bg: '#0c0914',
+      'bg-elevated': '#140f21',
+      surface: '#1d1630',
+      'surface-hover': '#292042',
+      border: '#32274e',
+      'border-strong': '#53417e',
+      fg: '#f7f2fa',
+      'fg-muted': '#b9accb',
+      'fg-subtle': '#7e7096',
+      accent: '#ff5e97',
+      'accent-fg': '#16040d',
+      ok: '#2de2d6',
+      warn: '#ffb347',
+      danger: '#ff5c7c',
+    },
+  },
+  {
+    id: 'vice-keys',
+    backendPreset: 'vice-keys',
+    name: 'Vice Keys',
+    tagline: 'Coastal turquoise cyan & midnight bay',
+    scheme: 'dark',
+    tokens: {
+      bg: '#07111a',
+      'bg-elevated': '#0d1b28',
+      surface: '#132638',
+      'surface-hover': '#1b354d',
+      border: '#21405c',
+      'border-strong': '#366894',
+      fg: '#eef7ff',
+      'fg-muted': '#9dc0d9',
+      'fg-subtle': '#6284a1',
+      accent: '#22d3ee',
+      'accent-fg': '#04161f',
+      ok: '#34d399',
+      warn: '#fbbf24',
+      danger: '#f87171',
+    },
+  },
+  {
+    id: 'everglades',
+    backendPreset: 'everglades',
+    name: 'Everglades Dusk',
+    tagline: 'Deep highway pine & golden horizon amber',
+    scheme: 'dark',
+    tokens: {
+      bg: '#0b100d',
+      'bg-elevated': '#121a15',
+      surface: '#1a251e',
+      'surface-hover': '#24332a',
+      border: '#2b3c31',
+      'border-strong': '#45604e',
+      fg: '#f1f5f2',
+      'fg-muted': '#a1b3a6',
+      'fg-subtle': '#687d6e',
+      accent: '#f59e0b',
+      'accent-fg': '#140b00',
+      ok: '#4ade80',
+      warn: '#facc15',
+      danger: '#f87171',
+    },
+  },
+  {
     id: 'ember',
     backendPreset: 'ember',
     name: 'Ember',
@@ -205,7 +274,7 @@ export function detectActivePreset(theme: Theme): PresetId {
   const found = PALETTE_PRESETS.find(
     preset => preset.id !== 'ink' && preset.backendPreset === theme.preset,
   )
-  return found ? found.id : 'ember'
+  return found ? found.id : 'leonida'
 }
 
 export function hasCustomTokenOverrides(theme: Theme): boolean {
@@ -271,5 +340,5 @@ export function formatCssTokensSnippet(theme: Theme): string {
   const active = getPreset(detectActivePreset(theme))
   const resolved = resolveEffectiveTokens(theme)
   const lines = THEME_TOKENS.map(({ key }) => `  --${key}: ${resolved[key]};`)
-  return `/* VODKA Launcher — ${active.name} Palette */\n:root {\n  color-scheme: ${active.scheme};\n${lines.join('\n')}\n}\n`
+  return `/* FineWine · Leonida Launcher — ${active.name} Palette */\n:root {\n  color-scheme: ${active.scheme};\n${lines.join('\n')}\n}\n`
 }

@@ -3301,6 +3301,7 @@ impl State {
                 dsv.as_ref().map(std::ptr::from_ref),
             )
         };
+        host.apply_host_vrs(list, dsv.is_some(), rtvs.len());
         self.scratch.rtvs = rtvs;
     }
 

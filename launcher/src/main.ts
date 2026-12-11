@@ -20,6 +20,7 @@ import {
   launchFields,
   pathFields,
   postfxFields,
+  perfTuningFields,
   worldFields,
   promptStyleOptions,
   runtimeHighlights,
@@ -117,6 +118,7 @@ const TITLE_CASE: Values = {
   high: 'High',
   ultra: 'Ultra',
   full: 'Full',
+  uncapped: 'Uncapped',
 }
 
 const MAX_LOG_LINES = 8000
@@ -246,20 +248,27 @@ function compactGpuName(gpu: string | null | undefined): string {
 }
 
 function isNvidiaGpu(): boolean {
+  if (hardware?.vendorId != null) return hardware.vendorId === 0x10de
   return !hardware?.gpu || /nvidia|geforce|rtx|gtx/i.test(hardware.gpu)
 }
 
 function isIntelGpu(): boolean {
+  if (hardware?.vendorId != null) return hardware.vendorId === 0x8086
   return Boolean(hardware?.gpu && /\bintel\b|\barc\b/i.test(hardware.gpu))
+}
+
+function isAmdGpu(): boolean {
+  if (hardware?.vendorId != null) return hardware.vendorId === 0x1002
+  return Boolean(hardware?.gpu && /\bamd\b|\bradeon\b/i.test(hardware.gpu))
 }
 
 function frameGenerationOptions(): SegmentedOption[] {
   const gen = settingValue('frame_generator')
   const xessNonIntel = gen === 'xess' && !isIntelGpu()
-  const fsrOnly2x = gen === 'fsr'
+  const fsrOnly2x = gen === 'fsr' || (gen === 'default' && isAmdGpu())
   if (!xessNonIntel && !fsrOnly2x) return segmentedTitleControls.frame_generation
   const reason = fsrOnly2x
-    ? 'FSR Frame Generation supports 2× only.'
+    ? 'FSR Frame Generation supports 2× only (choose XeSS for Intel runtime if testing).'
     : 'Intel XeSS Frame Generation runs at 2× on NVIDIA/AMD GPUs (3×/4× require Intel Arc).'
   return segmentedTitleControls.frame_generation.map(opt =>
     opt.value === '3x' || opt.value === '4x' ? { ...opt, disabled: true, title: reason } : opt,
@@ -343,6 +352,15 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   }
   if (key === 'frame_generator') {
     if (fgOff) return { disabled: true, offHint: 'Turn on Frame Generation above to choose DLSS, FSR, or XeSS.' }
+  }
+  if (key === 'fsrFgAsync') {
+    if (fgOff) return { disabled: true, offHint: 'Only applies when FSR Frame Generation is enabled.' }
+    if (gen === 'xess' || gen === 'dlss' || (gen === 'default' && isNvidiaGpu())) {
+      return { disabled: true, offHint: 'Only used with AMD FSR 3.1/4 Frame Generation.' }
+    }
+  }
+  if (key === 'hostFloat') {
+    if (!isNvidiaGpu()) return { disabled: true, offHint: 'Only active on NVIDIA GeForce/RTX GPUs.' }
   }
   if (key === 'useMfgUnlocker') {
     if (fgOff) return { disabled: true, offHint: 'Turn on Frame Generation above to use MFG-Unlocker.' }
@@ -549,7 +567,10 @@ function saveTitleSetting(key: string, nextValue: string, label?: string, deboun
   pendingSettingWrites[key] = nextValue
 
   // Clamp 3x/4x down to 2x when switching to a generator that caps this GPU at 2x.
-  if (key === 'frame_generator' && (nextValue === 'fsr' || (nextValue === 'xess' && !isIntelGpu()))) {
+  if (
+    key === 'frame_generator' &&
+    (nextValue === 'fsr' || (nextValue === 'xess' && !isIntelGpu()) || (nextValue === 'default' && isAmdGpu()))
+  ) {
     const fg = settingValue('frame_generation')
     if (fg === '3x' || fg === '4x') {
       values.frame_generation = '2x'
@@ -654,9 +675,9 @@ function ingestLogMetrics(line: LogLine): void {
 function getPageTitleHtml(): string {
   if (tab === 'Setup') return esc(t('PC Setup'))
   if (tab !== 'Play') return esc(t(tab))
-  if (process?.active && process.kind === 'play') return 'Playing <b>GTA VI</b>'
+  if (process?.active && process.kind === 'play') return 'Playing <b>Xbox Title</b>'
   if (process?.active && process.kind === 'shaders') return esc(t('Prepare Shaders'))
-  if (!ready) return 'Set up <b>VODKA</b>'
+  if (!ready) return 'Set up <b>FineWine</b>'
   return esc(t('Ready to play'))
 }
 
@@ -664,8 +685,8 @@ function getTopbarSubtitle(): string {
   switch (tab) {
     case 'Play':
       return ready
-        ? `VODKA v${boot?.appVersion ?? ''} · Quick settings save automatically and apply when the game starts.`
-        : 'Two steps: point VODKA at the game and at vodka.exe. Everything else is set up for you.'
+        ? `FineWine · Leonida v${boot?.appVersion ?? ''} · Quick settings save automatically and apply when the game starts.`
+        : 'Two steps: point FineWine at the game and at vodka.exe. Everything else is set up for you.'
     case 'Setup':
       return 'Checks your PC for the usual causes of crashes and low FPS, and fixes them in one click.'
     case 'Settings':
@@ -950,6 +971,41 @@ function renderUpscalerModeSelectHtml(id: string, disabled = false): string {
     </div>`
 }
 
+function renderHostVrsSelectHtml(id: string): string {
+  const current = config.launch.hostVrs || 'off'
+  const opts: [string, string][] = [
+    ['off', 'Off (Crisp 1×1)'],
+    ['adaptive', 'Adaptive FPS'],
+    ['auto', 'Auto (APU 2×2)'],
+    ['1x2', '1×2 Balanced'],
+    ['2x2', '2×2 Max FPS'],
+  ]
+  return `
+    <div class="select-wrap">
+      <select id="${id}" class="select-native" data-option="hostVrs">
+        ${opts.map(([v, l]) => `<option value="${esc(v)}"${current === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}
+      </select>
+      <span class="select-chevron">${icons.chevron}</span>
+    </div>`
+}
+
+function renderFrameRateSelectHtml(id: string): string {
+  const def = definitions.get('frame_rate')
+  const choices = def?.choices ?? ['20', '30', '40', '60', '70', '75', '90', '120', 'uncapped']
+  const current = settingValue('frame_rate')
+  const opts: [string, string][] = [
+    ['default', 'Auto'],
+    ...choices.map(c => [c, formatChoiceLabel(c)] as [string, string]),
+  ]
+  return `
+    <div class="select-wrap">
+      <select id="${id}" class="select-native" data-setting="frame_rate">
+        ${opts.map(([v, l]) => `<option value="${esc(v)}"${current === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}
+      </select>
+      <span class="select-chevron">${icons.chevron}</span>
+    </div>`
+}
+
 /* ============================================================================
  * PLAY VIEW (First-Run 2-Step Setup OR Ready Quick-Launch + Quick Graphics)
  * ============================================================================ */
@@ -1167,6 +1223,61 @@ function renderXessBannerOnPlay(): string {
     </div>`
 }
 
+function renderFsrBannerOnPlay(): string {
+  if (!runtimesChecked) return ''
+  const up = settingValue('upscaler')
+  const fg = settingValue('frame_generation')
+  const fgActive = fg !== 'default' && fg !== 'off'
+  const gen = settingValue('frame_generator')
+  const wantsFsr = up === 'fsr' || (fgActive && gen === 'fsr') || (!isNvidiaGpu() && up === 'default')
+  if (!wantsFsr) return ''
+  const missing = packages.some(pkg => pkg.id === 'fsr' && pkg.status === 'Missing')
+  if (!missing) return ''
+  const unavailable = !config.paths.larpExe
+  const disabled = unavailable || runtimeBusy || isBusyProcess() || updateInstalling
+  return `
+    <div class="mfg-inline-bar is-missing">
+      <div class="mfg-inline-info">
+        <span class="dot warn"></span>
+        <span>
+          <strong>AMD FidelityFX FSR Runtime Missing</strong>
+          <span class="mfg-inline-sub">Recommended for Radeon 860M and non-NVIDIA GPUs for FSR upscaling + frame pacing.</span>
+        </span>
+      </div>
+      <div class="mfg-inline-actions">
+        <button type="button" class="btn sm primary" data-runtime="fsr" data-unavailable="${unavailable}"${disabled ? ' disabled' : ''}>
+          ${icons.download}<span>Install FSR</span>
+        </button>
+      </div>
+    </div>`
+}
+
+function renderPipelineReadinessBar(): string {
+  const unavailable = !config.paths.larpExe || !config.paths.gameDir
+  const disabled = unavailable || isBusyProcess() || updateInstalling
+  const profileLabel = config.launch.console === 'series-s' ? 'Xbox Series S' : 'Xbox Series X'
+  const asyncLabel = config.launch.asyncCompute ? 'Async Compute ON' : 'Async Compute OFF'
+  const vrsOn = settingValue('vrs_enabled') === 'on' || (config.launch.hostVrs && config.launch.hostVrs !== 'off')
+  const hostVrsLabel = config.launch.hostVrs && config.launch.hostVrs !== 'off' ? ` · HW VRS ${config.launch.hostVrs.toUpperCase()}` : ''
+  const umaLabel = hardware?.isUma ? ' · Unified Memory' : ''
+  const activeReady = config.launch.asyncCompute && vrsOn
+  return `
+    <div class="mfg-inline-bar">
+      <div class="mfg-inline-info">
+        <span class="dot ${activeReady ? 'ok' : 'warn'}"></span>
+        <span>
+          <strong>Pipeline Profile: ${profileLabel}${umaLabel}</strong>
+          <span class="mfg-inline-sub">${asyncLabel}${hostVrsLabel} · Title VRS ${settingValue('vrs_enabled') === 'on' ? 'ON' : 'Default'} · Pre-warm DXIL/DXR caches before launch.</span>
+        </span>
+      </div>
+      <div class="mfg-inline-actions">
+        <button type="button" class="btn sm" data-process="shaders"${disabled ? ' disabled' : ''}>
+          <span>Warm Full Pipeline</span>${icons.arrowRight}
+        </button>
+      </div>
+    </div>`
+}
+
 function renderQuickGraphicsInner(): string {
   const up = settingValue('upscaler')
   const fg = settingValue('frame_generation')
@@ -1211,12 +1322,19 @@ function renderQuickGraphicsInner(): string {
       )}
       ${row(
         'FPS cap',
-        'Highest frame rate the game runs at.',
-        renderSegmentedHtml('setting', 'frame_rate', settingValue('frame_rate'), segmentedTitleControls.frame_rate),
+        'Frame target up to 120 or Uncapped.',
+        renderFrameRateSelectHtml('quick-frame-rate'),
+      )}
+      ${row(
+        'Hardware VRS',
+        'D3D12 Tier-1 Variable Rate Shading (HUD stays 1×1).',
+        renderHostVrsSelectHtml('quick-host-vrs'),
       )}
     </div>
     ${renderXessBannerOnPlay()}
-    ${renderMfgBannerOnPlay()}`
+    ${renderFsrBannerOnPlay()}
+    ${renderMfgBannerOnPlay()}
+    ${renderPipelineReadinessBar()}`
 }
 
 function updateQuickGraphics(): void {
@@ -1227,7 +1345,9 @@ function updateQuickGraphics(): void {
 
 function renderFactsBarInner(): string {
   const gpuShort = compactGpuName(hardware?.gpu)
-  const vram = hardware?.vramBytes != null ? formatBytes(hardware.vramBytes) : ''
+  const vram = hardware?.vramBytes != null
+    ? `${formatBytes(hardware.vramBytes)}${hardware.isUma ? ' Unified' : ''}`
+    : ''
   const gpuLine = vram ? `${gpuShort} · ${vram}` : gpuShort
   const gameName = config.paths.gameDir ? baseName(config.paths.gameDir) : 'Not set'
   const verifiedCount = packages.filter(p => p.status === 'Verified').length
@@ -1268,50 +1388,96 @@ function renderPlay(): string {
       </div>`
   }
 
+  const activePreset = detectActivePreset(config.theme)
+  const gpuShort = compactGpuName(hardware?.gpu)
+  const vram = hardware?.vramBytes != null
+    ? `${formatBytes(hardware.vramBytes)}${hardware.isUma ? ' Unified' : ''}`
+    : ''
+  const gpuBadge = vram ? `${gpuShort} · ${vram}` : gpuShort
+
   return `
-    <div class="play-stack">
-      <section class="live-panel" id="hero-telemetry" aria-label="Live game stats" hidden>
-        <div class="live-stat">
-          <span class="live-stat-label">Frame rate</span>
-          <span class="live-stat-val" id="telemetry-fps">—</span>
+    <div class="play-stack fw-cockpit">
+      <section class="fw-hero" aria-label="FineWine Leonida Overview">
+        <div class="fw-hero-copy">
+          <div class="fw-hero-kicker">
+            <span class="fw-hero-badge">LEONIDA ENGINE</span>
+            <span class="fw-hero-gpu" title="${esc(hardware?.gpu ?? '')}">${esc(gpuBadge)}</span>
+            <span class="fw-hero-theme-pill">${esc(getPreset(activePreset).name)}</span>
+          </div>
+          <h2 class="fw-hero-title">Tune once. Play natively on Windows.</h2>
+          <p class="fw-hero-sub">Pick a hardware profile below or customize colors, layered shader paths, VRS, and frame generation.</p>
         </div>
-        <div class="live-stat">
-          <span class="live-stat-label">Frame time</span>
-          <span class="live-stat-val" id="telemetry-ms">—</span>
-        </div>
-        <div class="live-stat">
-          <span class="live-stat-label">Session</span>
-          <span class="live-stat-val" id="telemetry-elapsed">00:00</span>
+        <div class="live-panel" id="hero-telemetry" aria-label="Live game stats" hidden>
+          <div class="live-stat">
+            <span class="live-stat-label">Frame rate</span>
+            <span class="live-stat-val" id="telemetry-fps">—</span>
+          </div>
+          <div class="live-stat">
+            <span class="live-stat-label">Frame time</span>
+            <span class="live-stat-val" id="telemetry-ms">—</span>
+          </div>
+          <div class="live-stat">
+            <span class="live-stat-label">Session</span>
+            <span class="live-stat-val" id="telemetry-elapsed">00:00</span>
+          </div>
         </div>
       </section>
-        <div class="shader-drawer" id="shader-drawer" aria-label="Shader preparation" hidden>
-          <div class="shader-drawer-top">
-            <div class="shader-drawer-title">
-              <span class="dot live"></span>
-              <span>Preparing Shaders</span>
-              <span class="shader-drawer-msg" id="shader-msg">Starting…</span>
-            </div>
-            <div class="shader-drawer-right">
-              <span class="shader-pct" id="shader-pct">…</span>
-              <button type="button" class="btn sm" id="shader-cancel" data-action="stop-process">Cancel</button>
-            </div>
+
+      <div class="shader-drawer" id="shader-drawer" aria-label="Shader preparation" hidden>
+        <div class="shader-drawer-top">
+          <div class="shader-drawer-title">
+            <span class="dot live"></span>
+            <span>Preparing Shaders</span>
+            <span class="shader-drawer-msg" id="shader-msg">Starting…</span>
           </div>
-          <div class="progress-track indeterminate" id="shader-track" role="progressbar" aria-label="Shader preparation progress">
-            <div class="progress-fill" id="shader-fill"></div>
+          <div class="shader-drawer-right">
+            <span class="shader-pct" id="shader-pct">…</span>
+            <button type="button" class="btn sm" id="shader-cancel" data-action="stop-process">Cancel</button>
           </div>
-          <dl class="shader-counters">
-            <div class="shader-counter"><dt>Translated</dt><dd id="shader-c-translated">—</dd></div>
-            <div class="shader-counter"><dt>Cached</dt><dd id="shader-c-cached">—</dd></div>
-            <div class="shader-counter"><dt>Pipelines</dt><dd id="shader-c-pipelines">—</dd></div>
-            <div class="shader-counter"><dt>Elapsed</dt><dd id="shader-c-elapsed">00:00</dd></div>
-          </dl>
         </div>
+        <div class="progress-track indeterminate" id="shader-track" role="progressbar" aria-label="Shader preparation progress">
+          <div class="progress-fill" id="shader-fill"></div>
+        </div>
+        <dl class="shader-counters">
+          <div class="shader-counter"><dt>Translated</dt><dd id="shader-c-translated">—</dd></div>
+          <div class="shader-counter"><dt>Cached</dt><dd id="shader-c-cached">—</dd></div>
+          <div class="shader-counter"><dt>Pipelines</dt><dd id="shader-c-pipelines">—</dd></div>
+          <div class="shader-counter"><dt>Elapsed</dt><dd id="shader-c-elapsed">00:00</dd></div>
+        </dl>
+      </div>
+
+      <section class="fw-preset-strip" aria-label="Hardware Profiles">
+        <div class="section-head">
+          <h2 class="section-title">Performance Profiles</h2>
+          <button type="button" class="link-btn" data-jump-settings="graphics">
+            <span>All graphics &amp; RT settings</span>${icons.arrowRight}
+          </button>
+        </div>
+        <div class="fw-preset-grid">
+          <button type="button" class="fw-preset-card is-highlight" data-action="apply-series-s-perf">
+            <strong>Series S · Native 40 FPS</strong>
+            <small>Pure native 40 FPS cost-cutting for Radeon 860M &amp; 6 GB laptops (no FG lag)</small>
+          </button>
+          <button type="button" class="fw-preset-card" data-action="apply-balanced-60">
+            <strong>Laptop · FSR / DLSS FG 80</strong>
+            <small>40 FPS base + 2× Frame Gen (FSR 3.1/4 / DLSS / XeSS)</small>
+          </button>
+          <button type="button" class="fw-preset-card" data-action="apply-high-fps-100">
+            <strong>High FPS · 100+</strong>
+            <small>2× Frame Gen + Adaptive VRS + 1-frame low latency</small>
+          </button>
+          <button type="button" class="fw-preset-card" data-action="apply-series-x-ultra">
+            <strong>Series X · Ultra</strong>
+            <small>Full fidelity + 1024 MiB mip cache for 12–24 GB GPUs</small>
+          </button>
+        </div>
+      </section>
 
       <section class="quick-card" aria-label="Quick graphics settings">
         <div class="section-head">
-          <h2 class="section-title">Quick settings</h2>
-          <button type="button" class="link-btn" data-jump-settings="graphics">
-            <span>All settings</span>${icons.arrowRight}
+          <h2 class="section-title">Quick Cockpit Controls</h2>
+          <button type="button" class="link-btn" data-jump-settings="upscaling">
+            <span>Upscaling &amp; Frame Gen</span>${icons.arrowRight}
           </button>
         </div>
         <div id="quick-graphics-body">${renderQuickGraphicsInner()}</div>
@@ -1849,9 +2015,21 @@ function renderAppearanceSection(): string {
             <div class="setting-label-row">
               <label class="setting-label" for="launcher-language">${esc(t('Launcher Language'))}</label>
             </div>
-            <p class="setting-desc">${esc(t('Changes the language of the VODKA launcher interface.'))}</p>
+            <p class="setting-desc">${esc(t('Changes the language of the FineWine launcher interface.'))}</p>
           </div>
           <div class="setting-control-cell wide">${langSelectHtml}</div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-label-row">
+              <label class="setting-label" for="updater-repo">Update Repository (GitHub owner/repo)</label>
+            </div>
+            <p class="setting-desc">Tracks GitHub Releases for automatic FineWine · Leonida updates (e.g. yourname/finewine-leonida). Leave blank for default.</p>
+          </div>
+          <div class="setting-control-cell wide">
+            <input type="text" id="updater-repo" class="text-input" data-updater-repo="1"
+              value="${esc(config.updaterRepo ?? '')}" placeholder="skuza-oss/vodka (or yourname/finewine-leonida)">
+          </div>
         </div>
         <div class="setting-row">
           <div class="setting-info">
@@ -1867,7 +2045,7 @@ function renderAppearanceSection(): string {
             <div class="setting-label-row">
               <span class="setting-label">${esc(t('Color Theme'))}</span>
             </div>
-            <p class="setting-desc">${esc(t('Applies to the VODKA launcher and all in-game overlays (F9 performance HUD, F10 menu, pipeline progress). Default: Ember.'))}</p>
+            <p class="setting-desc">${esc(t('Applies to the FineWine launcher and all in-game overlays (F9 performance HUD, F10 menu, pipeline progress). Default: Ember.'))}</p>
           </div>
           <div class="setting-control-cell">
             <div class="theme-presets-inline">${chips}</div>
@@ -1990,7 +2168,7 @@ function renderKeybindsTab(): string {
     <div class="callout">
       <div class="callout-body">
         <span class="callout-icon">${icons.info}</span>
-        <span class="callout-text"><strong>In-game preset: Classic.</strong> Make sure GTA VI's in-game controller scheme (<strong>Pause → Settings → Controls</strong>) is set to <strong>Classic</strong> so <strong>Shift</strong> sprints, <strong>Ctrl</strong> crouches, <strong>Space</strong> jumps, and PC key prompts match your bindings.</span>
+        <span class="callout-text"><strong>In-game preset: Classic.</strong> Make sure your title's in-game controller scheme (<strong>Pause → Settings → Controls</strong>) is set to <strong>Classic</strong> so <strong>Shift</strong> sprints, <strong>Ctrl</strong> crouches, <strong>Space</strong> jumps, and PC key prompts match your bindings.</span>
       </div>
     </div>
 
@@ -2089,7 +2267,7 @@ function renderKeybindsTab(): string {
         <div class="setting-row">
           <div class="setting-info">
             <div class="setting-label-row"><span class="setting-label">Native PC Actions</span></div>
-            <p class="setting-desc">Hooks GTA VI's native control system for H headlights, G quick-throw, X shoulder swap, Ctrl dive, RMB drive-by aim, and 0 ms minigame detection.</p>
+            <p class="setting-desc">Hooks the title's native control system for H headlights, G quick-throw, X shoulder swap, Ctrl dive, RMB drive-by aim, and 0 ms minigame detection.</p>
           </div>
           <div class="setting-control-cell">
             <label class="switch">
@@ -2128,7 +2306,7 @@ function renderKeybindsTab(): string {
         <div class="setting-row">
           <div class="setting-info">
             <div class="setting-label-row"><span class="setting-label">Vehicle Camera Auto-Center</span></div>
-            <p class="setting-desc">Auto holds the camera free for 1.5s after mouse motion (GTA V PC feel). F8 cycles live in-game.</p>
+            <p class="setting-desc">Auto holds the camera free for 1.5s after mouse motion (PC free-look feel). F8 cycles live in-game.</p>
           </div>
           <div class="setting-control-cell">
             <div class="segmented" role="radiogroup" aria-label="Vehicle Camera Auto-Center">${autoCenterOptions
@@ -2177,7 +2355,22 @@ function drawSettingsTabContent(): void {
   }
 
   if (settingsTab === 'graphics') {
+    const umaHint = hardware?.isUma
+      ? ' Detected integrated/UMA GPU: Series S · 30–40 FPS uses Variable Rate Shading, FSR Performance + 2× FG, and unified memory texture sizing.'
+      : ' Balance Series S budgets, Variable Rate Shading, ray tracing, shadows, volumetrics, and draw distance for stable 30–40+ FPS on laptops & iGPUs.'
     host.innerHTML = `
+      <div class="callout" role="note">
+        <div class="callout-body">
+          <span class="callout-icon">${icons.spark}</span>
+          <p class="callout-text">
+            <strong>Xbox Series S &amp; Laptop Performance Presets:</strong>${umaHint}
+          </p>
+        </div>
+        <div class="callout-actions">
+          <button type="button" class="btn sm primary" data-action="apply-series-s-perf">Series S · 30–40 FPS</button>
+          <button type="button" class="btn sm" data-action="apply-balanced-60">Laptop Balanced</button>
+        </div>
+      </div>
       <div class="flat-rows">${graphicsTabFields.map(renderFieldByKey).join('')}</div>
       <div class="adv-section">
         <h3 class="adv-section-title">${esc(t('Post-Processing & Screen Effects'))}</h3>
@@ -2186,6 +2379,10 @@ function drawSettingsTabContent(): void {
       <div class="adv-section">
         <h3 class="adv-section-title">${esc(t('World & Performance'))}</h3>
         <div class="flat-rows">${worldFields.map(renderFieldByKey).join('')}</div>
+      </div>
+      <div class="adv-section">
+        <h3 class="adv-section-title">${esc(t('Performance & Ray Tracing'))}</h3>
+        <div class="flat-rows">${perfTuningFields.map(renderFieldByKey).join('')}</div>
       </div>`
     return
   }
@@ -2765,7 +2962,7 @@ function drawPaletteDrawer(): void {
 
   if (resetBtn) {
     resetBtn.textContent = custom ? 'Reset Overrides' : 'Reset Default'
-    resetBtn.disabled = !custom && activePreset === 'ember'
+    resetBtn.disabled = !custom && activePreset === 'leonida'
   }
 }
 
@@ -2809,7 +3006,7 @@ function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccen
   const resetBtn = el<HTMLButtonElement>('palette-reset-btn')
   if (resetBtn) {
     resetBtn.textContent = custom ? 'Reset Overrides' : 'Reset Default'
-    resetBtn.disabled = !custom && activePreset === 'ember'
+    resetBtn.disabled = !custom && activePreset === 'leonida'
   }
 
   scheduleColorSave()
@@ -3200,33 +3397,247 @@ function handleLaunchInput(target: HTMLInputElement | HTMLSelectElement, key: ke
   setLaunchOptionValue(key, value)
 }
 
+function applySettingBatch(updates: Values, label: string): void {
+  for (const [key, value] of Object.entries(updates)) {
+    pendingSettingWrites[key] = value
+    values[key] = value
+  }
+  void flushSettingWrites(label)
+}
+
+function vramAwareTextureDetail(): string {
+  const bytes = hardware?.vramBytes
+  if (bytes == null || bytes <= 0) return 'default'
+  const gib = bytes / 1024 ** 3
+  if (gib < 5.5) return '2 levels down'
+  if (gib < 9.5) return '1 level down'
+  return 'default'
+}
+
 function applyBestPreset(): void {
   const nvidia = isNvidiaGpu()
   if (nvidia) {
     config.launch.useMfgUnlocker = true
     void saveConfig('MFG-Unlocker: On').catch(() => undefined)
-    pendingSettingWrites.upscaler = 'dlss'
-    pendingSettingWrites.upscaler_mode = 'quality'
-    pendingSettingWrites.frame_generation = '2x'
-    pendingSettingWrites.frame_generator = 'dlss'
-    pendingSettingWrites.reflex = 'on'
-    values.upscaler = 'dlss'
-    values.upscaler_mode = 'quality'
-    values.frame_generation = '2x'
-    values.frame_generator = 'dlss'
-    values.reflex = 'on'
-    void flushSettingWrites('DLSS Quality + DLSS FG 2× + Reflex')
+    applySettingBatch(
+      {
+        upscaler: 'dlss',
+        upscaler_mode: 'quality',
+        frame_generation: '2x',
+        frame_generator: 'dlss',
+        reflex: 'on',
+      },
+      'DLSS Quality + DLSS FG 2× + Reflex',
+    )
   } else {
-    pendingSettingWrites.upscaler = 'fsr'
-    pendingSettingWrites.upscaler_mode = 'quality'
-    pendingSettingWrites.frame_generation = '2x'
-    pendingSettingWrites.frame_generator = 'fsr'
-    values.upscaler = 'fsr'
-    values.upscaler_mode = 'quality'
-    values.frame_generation = '2x'
-    values.frame_generator = 'fsr'
-    void flushSettingWrites('FSR Quality + FSR FG 2×')
+    applySettingBatch(
+      {
+        upscaler: 'fsr',
+        upscaler_mode: 'quality',
+        frame_generation: '2x',
+        frame_generator: 'fsr',
+      },
+      'FSR Quality + FSR FG 2×',
+    )
   }
+  refreshSettingsViewPreservingFocus()
+}
+
+function applyPerformancePreset(profile: 'series-s-perf' | 'balanced-laptop' | 'high-fps-100' | 'series-x-ultra'): void {
+  const nvidia = isNvidiaGpu()
+  const intel = isIntelGpu()
+  const uma = Boolean(hardware?.isUma)
+  const vramGib = (hardware?.vramBytes ?? 0) / 1024 ** 3
+  const lean = profile === 'series-s-perf'
+  const highFps = profile === 'high-fps-100'
+  const ultra = profile === 'series-x-ultra'
+  config.launch.console = ultra ? 'series-x' : 'series-s'
+  config.launch.asyncCompute = true
+  config.launch.queuePriority = 'high'
+  config.launch.maxFrameLatency = highFps || lean ? '1' : 'auto'
+  config.launch.allowTearing = true
+  config.launch.vsync = false
+  config.launch.hostVrs = ultra ? 'off' : lean && uma ? 'auto' : 'adaptive'
+  config.launch.maxAniso = ultra ? '16' : lean || highFps ? (uma ? 'auto' : '4') : uma ? 'auto' : '8'
+  config.launch.hostFloat = nvidia
+  config.launch.fsrFgAsync = !nvidia && !intel && highFps
+  // Leave mipBias on Auto (null) for dynamic log2(render/display) auto-soft / auto sharpness unless Ultra sets 1024 MiB cache.
+  if (ultra && vramGib >= 11) {
+    config.launch.keptMipsMb = 1024
+  }
+  if (nvidia) {
+    config.launch.useMfgUnlocker = true
+  }
+  if (!ultra) {
+    dropNativeOnSeriesS()
+  }
+  const presetName = lean
+    ? 'Series S · Native 40 FPS Preset'
+    : highFps
+      ? 'High FPS · 100+ Preset'
+      : ultra
+        ? 'Series X · Ultra Preset'
+        : 'Laptop · FSR / DLSS FG 80 Preset'
+  void saveConfig(presetName).catch(() => undefined)
+
+  // Series S · Native 40 FPS keeps Frame Generation OFF so 100% of Radeon 860M / 6 GB CUs push native pixels;
+  // Balanced/FG and High FPS enable 2x FSR/DLSS/XeSS Frame Gen over tuned low-cost base rendering.
+  const fgMode = lean ? 'off' : '2x'
+  const upscalerMode = ultra ? 'quality' : uma ? 'performance' : lean || highFps ? 'performance' : 'balanced'
+  const upscalerUpdates: Values = nvidia
+    ? {
+        upscaler: 'dlss',
+        upscaler_mode: upscalerMode,
+        frame_generation: fgMode,
+        frame_generator: 'dlss',
+        reflex: 'on',
+      }
+    : intel
+      ? {
+          upscaler: 'xess',
+          upscaler_mode: upscalerMode,
+          frame_generation: fgMode,
+          frame_generator: 'xess',
+        }
+      : {
+          upscaler: 'fsr',
+          upscaler_mode: upscalerMode,
+          frame_generation: fgMode,
+          frame_generator: 'fsr',
+        }
+
+  if (ultra) {
+    applySettingBatch(
+      {
+        ...upscalerUpdates,
+        frame_rate: '120',
+        desired_fps: 'default',
+        hdr: 'default',
+        texture_detail: 'default',
+        vrs_enabled: 'on',
+        motion_blur: 'default',
+        depth_of_field: 'default',
+        heat_haze: 'default',
+        draw_scale: '100%',
+        crowd_density: '100%',
+        traffic_density: '100%',
+        volumetrics_quality: 'default',
+        volumetrics_lighting_quality: 'default',
+        volumetrics_raymarch_resolution_unclamped: 'default',
+        lighting_quality: 'default',
+        mirror_quality: 'default',
+        particle_quality: 'default',
+        subsurface_scatter_quality: 'default',
+        alpha_transmission: 'default',
+        decal_quality: 'default',
+        fur_display_quality: 'default',
+        tree_quality: 'default',
+        directional_shadow_quality: 'default',
+        local_shadow_quality: 'default',
+        shadow_soft_shadows: 'default',
+        shadow_grass_shadows: 'default',
+        shadow_particle_shadows: 'default',
+        shadow_alpha_shadow_quality: 'default',
+        shadow_alpha_tinted_shadows: 'default',
+        shadow_long_shadows: 'default',
+        directional_screen_space_shadow_quality: 'default',
+        world_height_shadow_quality: 'default',
+        rt_directional_shadows: 'default',
+        rt_local_shadows: 'default',
+        rt_lod_light_shadows: 'default',
+        rt_dynamic_shadows: 'default',
+        bvh_quality: 'default',
+        reflection_quality: 'default',
+        global_illumination_quality: 'default',
+        water_reflection_ssr: 'default',
+        water_reflection_res_x: 'default',
+        water_reflection_res_y: 'default',
+        water_quality: 'default',
+        water_simulation_quality: 'default',
+        water_surface_wave_sim_quality: 'default',
+        water_lighting_quality: 'default',
+        water_tessellation_quality: 'default',
+        deepsurface_quality: 'default',
+        imposter_quality: 'default',
+        ssro_sample_count: 'default',
+        tessellation: 'default',
+        tree_tessellation_enabled: 'default',
+        pom_quality: 'default',
+        hair_simulation_quality: 'default',
+        lens_flares_screen_res_div_exponent: 'default',
+        max_tex_upgrades_per_frame: 'default',
+        vehicle_hd_count: 'default',
+      },
+      presetName,
+    )
+    refreshSettingsViewPreservingFocus()
+    return
+  }
+
+  const cutHard = lean || highFps || uma
+  applySettingBatch(
+    {
+      ...upscalerUpdates,
+      frame_rate: lean ? (uma ? '40' : '60') : highFps ? '120' : uma ? '90' : '120',
+      desired_fps: lean && uma ? '40' : '60',
+      hdr: lean || uma ? 'off' : 'default',
+      texture_detail: vramAwareTextureDetail(),
+      vrs_enabled: 'on',
+      motion_blur: 'off',
+      depth_of_field: cutHard ? 'off' : 'default',
+      heat_haze: cutHard ? 'off' : 'default',
+      draw_scale: lean && uma ? '60%' : cutHard ? '70%' : '80%',
+      crowd_density: lean ? '65%' : cutHard ? '75%' : '85%',
+      traffic_density: lean ? '65%' : cutHard ? '75%' : '85%',
+      volumetrics_quality: 'low',
+      volumetrics_lighting_quality: 'low',
+      volumetrics_raymarch_resolution_unclamped: 'off',
+      lighting_quality: cutHard ? 'low' : 'medium',
+      mirror_quality: 'low',
+      particle_quality: cutHard ? 'low' : 'medium',
+      subsurface_scatter_quality: 'low',
+      alpha_transmission: cutHard ? 'low' : 'medium',
+      decal_quality: 'low',
+      fur_display_quality: 'low',
+      tree_quality: cutHard ? 'low' : 'medium',
+      directional_shadow_quality: lean && uma ? 'low' : 'medium',
+      local_shadow_quality: 'low',
+      shadow_soft_shadows: 'low',
+      shadow_grass_shadows: 'low',
+      shadow_particle_shadows: 'off',
+      shadow_alpha_shadow_quality: 'low',
+      shadow_alpha_tinted_shadows: 'off',
+      shadow_long_shadows: 'off',
+      directional_screen_space_shadow_quality: '1',
+      world_height_shadow_quality: '1',
+      rt_directional_shadows: 'low',
+      rt_local_shadows: 'low',
+      rt_lod_light_shadows: 'off',
+      rt_dynamic_shadows: 'off',
+      bvh_quality: 'low',
+      reflection_quality: cutHard ? 'low' : 'medium',
+      global_illumination_quality: 'low',
+      water_reflection_ssr: 'off',
+      water_reflection_res_x: '256',
+      water_reflection_res_y: '128',
+      water_quality: 'low',
+      water_simulation_quality: 'low',
+      water_surface_wave_sim_quality: 'low',
+      water_lighting_quality: 'low',
+      water_tessellation_quality: 'low',
+      deepsurface_quality: 'low',
+      imposter_quality: 'low',
+      ssro_sample_count: '1',
+      tessellation: 'low',
+      tree_tessellation_enabled: 'off',
+      pom_quality: 'low',
+      hair_simulation_quality: 'low',
+      lens_flares_screen_res_div_exponent: cutHard ? '2' : '1',
+      max_tex_upgrades_per_frame: uma ? '5' : '10',
+      vehicle_hd_count: cutHard ? '2' : '4',
+    },
+    presetName,
+  )
   refreshSettingsViewPreservingFocus()
 }
 
@@ -3283,7 +3694,7 @@ async function resetActiveSettingsTab(): Promise<void> {
   let tabLabel = ''
   if (settingsTab === 'graphics') {
     tabLabel = 'Graphics'
-    launchChanged = resetKeys([...graphicsTabFields, ...postfxFields, ...worldFields])
+    launchChanged = resetKeys([...graphicsTabFields, ...postfxFields, ...worldFields, ...perfTuningFields])
   } else if (settingsTab === 'upscaling') {
     tabLabel = 'Upscaling & Frame Gen'
     launchChanged = resetKeys(upscalingTabFields)
@@ -3313,11 +3724,12 @@ let setupResults: Record<string, string> = {}
 let saveSources: SaveSource[] | null = null
 let savesExtra: string | null = null
 
-/** Mirrors `pcsetup::recommended_preset` (Rust): console and texture detail by VRAM. */
+/** Mirrors `pcsetup::recommended_preset_for` (Rust): console and texture detail by VRAM/UMA. */
 function recommendedPreset(): { console: string; texture: string } | null {
   const gb = (hardware?.vramBytes ?? 0) / 2 ** 30
   if (gb <= 0) return null
-  if (gb < 7) return { console: 'series-s', texture: '2 levels down' }
+  if (gb < 5.5) return { console: 'series-s', texture: '2 levels down' }
+  if (gb < 9.5) return { console: 'series-s', texture: '1 level down' }
   if (gb < 11) return { console: 'series-s', texture: 'default' }
   return null
 }
@@ -3462,7 +3874,7 @@ function renderSaves(): string {
         <div class="runtimes-summary-top">
           <span class="card-title">Coming from LarpCity?</span>
         </div>
-        <div class="runtimes-dir"><span class="runtimes-dir-text">Bring your story saves over. Your current VODKA saves are backed up first, never deleted.</span></div>
+        <div class="runtimes-dir"><span class="runtimes-dir-text">Bring your story saves over. Your current FineWine saves are backed up first, never deleted.</span></div>
       </div>
       <div class="runtimes-top-actions">
         <button type="button" class="btn sm" data-action="saves-browse">${icons.folder}<span>Pick folder</span></button>
@@ -3564,7 +3976,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'palette-reset': {
       const activePreset = detectActivePreset(config.theme)
       const custom = hasCustomTokenOverrides(config.theme)
-      config.theme = custom ? buildThemeForPreset(activePreset) : buildThemeForPreset('ember')
+      config.theme = custom ? buildThemeForPreset(activePreset) : buildThemeForPreset('leonida')
       applyThemeToDocument(config.theme)
       drawPaletteDrawer()
       updatePaletteTrigger()
@@ -3596,6 +4008,18 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     }
     case 'apply-best-preset':
       applyBestPreset()
+      break
+    case 'apply-series-s-perf':
+      applyPerformancePreset('series-s-perf')
+      break
+    case 'apply-balanced-60':
+      applyPerformancePreset('balanced-laptop')
+      break
+    case 'apply-high-fps-100':
+      applyPerformancePreset('high-fps-100')
+      break
+    case 'apply-series-x-ultra':
+      applyPerformancePreset('series-x-ultra')
       break
     case 'install-dlss-fg': {
       const stack = dlssFgStackState()
@@ -3741,10 +4165,10 @@ function drawUpdateUi(): void {
       railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">Checking…</span>`
     } else if (updateInfo?.updateAvailable) {
       railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">Update v${esc(updateInfo.latestVersion)}</span>`
-      railBtn.title = `VODKA v${updateInfo.latestVersion} is available — click to install`
+      railBtn.title = `FineWine · Leonida v${updateInfo.latestVersion} is available — click to install`
     } else {
       railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">Check updates</span>`
-      railBtn.title = `VODKA v${version} — check for updates (GitHub, mirror git.gtahub.st)`
+      railBtn.title = `FineWine · Leonida v${version} — check for updates (${config.updaterRepo?.trim() || 'GitHub'})`
     }
   }
 
@@ -3784,7 +4208,7 @@ function drawUpdateUi(): void {
     banner.innerHTML = `
       <div class="update-banner-head">
         <div class="update-banner-copy">
-          <strong>VODKA v${esc(updateInfo.latestVersion)} is available</strong>
+          <strong>FineWine · Leonida v${esc(updateInfo.latestVersion)} is available</strong>
           <small>Installed v${esc(updateInfo.currentVersion)}${esc(sizeText)} · Verified with SHA-256 from ${esc(updateInfo.source ?? 'GitHub')}</small>
         </div>
         <div class="update-banner-actions">
@@ -3807,12 +4231,14 @@ async function checkForUpdates(manual: boolean): Promise<void> {
   updateChecking = true
   drawUpdateUi()
   try {
-    const info = await invoke<UpdateInfo>('check_update')
+    const info = await invoke<UpdateInfo>('check_update', {
+      repo: config.updaterRepo?.trim() || null,
+    })
     updateInfo = info
     if (info.updateAvailable) {
       updateDismissed = false
     } else if (manual) {
-      setNotice(`VODKA v${info.currentVersion} is up to date.`)
+      setNotice(`FineWine · Leonida v${info.currentVersion} is up to date.`)
     }
   } catch (error) {
     if (manual) setNotice(error, true)
@@ -3825,7 +4251,7 @@ async function checkForUpdates(manual: boolean): Promise<void> {
 async function installUpdate(): Promise<void> {
   if (updateInstalling) return
   if (isBusyProcess()) {
-    setNotice('Stop VODKA before installing an update.', true)
+    setNotice('Stop FineWine before installing an update.', true)
     return
   }
   if (runtimeBusy) {
@@ -3837,7 +4263,10 @@ async function installUpdate(): Promise<void> {
   updateProgress = { stage: 'checking', message: 'Starting update…', bytes: 0, total: null }
   updateChrome()
   try {
-    await invoke<UpdateInfo>('install_update', { larpExe: config.paths.larpExe })
+    await invoke<UpdateInfo>('install_update', {
+      larpExe: config.paths.larpExe,
+      repo: config.updaterRepo?.trim() || null,
+    })
   } catch (error) {
     updateInstalling = false
     updateProgress = undefined
@@ -3984,6 +4413,9 @@ function wireEvents(): void {
       renderPane()
       updateChrome()
       void saveConfig(t('Launcher Language')).catch(() => undefined)
+    } else if (target.dataset.updaterRepo) {
+      config.updaterRepo = target.value.trim()
+      void saveConfig('Update Repository').then(() => checkForUpdates(false)).catch(() => undefined)
     } else if (target.dataset.path) {
       void changePath(target.dataset.path as keyof Paths | 'mfgUnlocker', target.value.trim())
     } else if (target.dataset.setting) {
@@ -4318,9 +4750,9 @@ function syncShellTranslations(): void {
   const fluxerTitle = document.querySelector<HTMLElement>('.rail-link.fluxer strong')
   if (fluxerTitle) fluxerTitle.textContent = t('Join Fluxer')
   const fluxerSub = document.querySelector<HTMLElement>('.rail-link.fluxer small')
-  if (fluxerSub) fluxerSub.textContent = t('VODKA community')
+  if (fluxerSub) fluxerSub.textContent = t('Upstream community')
   const kofiTitle = document.querySelector<HTMLElement>('.rail-link.kofi strong')
-  if (kofiTitle) kofiTitle.textContent = t('Support VODKA')
+  if (kofiTitle) kofiTitle.textContent = t('Support upstream')
   const kofiSub = document.querySelector<HTMLElement>('.rail-link.kofi small')
   if (kofiSub) kofiSub.textContent = t('Buy me a Ko-fi')
   const updateLabel = document.querySelector<HTMLElement>('#rail-update-btn .rail-update-label')
@@ -4335,62 +4767,65 @@ function syncShellTranslations(): void {
 
 function mountShell(): void {
   app.innerHTML = `
-    <div class="app-frame" id="app-frame">
-      <div class="titlebar" data-tauri-drag-region>
-        <div class="win-controls" aria-label="Window controls">
-          <button type="button" class="win-btn" data-action="win-min" title="Minimize" aria-label="Minimize window">${icons.winMin}</button>
-          <button type="button" class="win-btn" id="win-max-btn" data-action="win-max" title="Maximize" aria-label="Maximize window">${icons.winMax}</button>
-          <button type="button" class="win-btn close" data-action="win-close" title="Close" aria-label="Close window">${icons.winClose}</button>
+    <div class="app-frame fw-frame" id="app-frame">
+      <header class="titlebar fw-topbar" data-tauri-drag-region>
+        <div class="fw-brand" data-tauri-drag-region aria-label="FineWine Launcher">
+          <span class="fw-brand-mark" data-tauri-drag-region>${icons.brand}</span>
+          <span class="wordmark-name fw-brand-name" data-tauri-drag-region>FineWine</span>
+          <span class="wordmark-by fw-brand-tag" data-tauri-drag-region>Launcher · Leonida</span>
         </div>
-      </div>
 
-      <div class="shell">
-        <aside class="rail" aria-label="Launcher navigation">
-          <div class="wordmark" data-tauri-drag-region aria-label="VODKA by skuza">
-            <span class="wordmark-name" data-tauri-drag-region>VODKA</span>
-            <span class="wordmark-by" data-tauri-drag-region>by skuza</span>
-          </div>
-          <nav class="rail-nav" role="tablist" aria-orientation="vertical" aria-label="Primary views">
-            ${TABS.map(
-              item => `
-              <button type="button" class="nav-item" id="tab-${item.id}" role="tab"
-                data-tab="${item.id}" aria-controls="pane" aria-selected="${item.id === tab}">
-                ${item.icon}
-                <span class="nav-label">${item.label}</span>
-                <span class="nav-meta">
-                  ${item.id === 'Runtimes' ? '<span class="nav-pill" id="nav-badge-runtimes" hidden>0</span>' : ''}
-                  ${item.id === 'Setup' ? '<span class="nav-pill" id="nav-badge-setup" hidden>0</span>' : ''}
-                  ${item.id === 'Console' ? '<span class="dot live" id="nav-dot-console" hidden></span>' : ''}
-                </span>
-              </button>`,
-            ).join('')}
-          </nav>
-          <div class="rail-footer">
-            <div class="rail-links">
-              <button type="button" class="rail-link fluxer" data-action="open-link" data-link="fluxer" title="Join the VODKA server on Fluxer">
-                <span class="rail-link-icon">${icons.chat}</span>
-                <span class="rail-link-text"><strong>Join Fluxer</strong><small>VODKA community</small></span>
-              </button>
-              <button type="button" class="rail-link kofi" data-action="open-link" data-link="kofi" title="Support VODKA on Ko-fi">
-                <span class="rail-link-icon">${icons.kofi}</span>
-                <span class="rail-link-text"><strong>Support VODKA</strong><small>Buy me a Ko-fi</small></span>
-              </button>
-            </div>
-            <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="Check for updates (GitHub, mirror git.gtahub.st)">
-              <span class="rail-update-ver">v0.2.0</span>
-              <span class="rail-update-label">Check updates</span>
-            </button>
-          </div>
-        </aside>
+        <nav class="rail-nav fw-topnav" role="tablist" aria-orientation="horizontal" aria-label="Primary views">
+          ${TABS.map(
+            item => `
+            <button type="button" class="nav-item fw-nav-pill" id="tab-${item.id}" role="tab"
+              data-tab="${item.id}" aria-controls="pane" aria-selected="${item.id === tab}">
+              ${item.icon}
+              <span class="nav-label">${item.label}</span>
+              <span class="nav-meta">
+                ${item.id === 'Runtimes' ? '<span class="nav-pill" id="nav-badge-runtimes" hidden>0</span>' : ''}
+                ${item.id === 'Setup' ? '<span class="nav-pill" id="nav-badge-setup" hidden>0</span>' : ''}
+                ${item.id === 'Console' ? '<span class="dot live" id="nav-dot-console" hidden></span>' : ''}
+              </span>
+            </button>`,
+          ).join('')}
+        </nav>
 
-        <div class="workspace">
+        <div class="fw-topbar-right">
+          <button type="button" class="fw-util-btn" data-action="open-palette" title="Customize FineWine colors & presets">
+            ${icons.palette}<span>Colors</span>
+          </button>
+          <button type="button" class="rail-update-btn fw-update-pill" id="rail-update-btn" data-action="check-update" title="Check for FineWine Launcher updates (GitHub Releases)">
+            <span class="rail-update-ver">v0.2.0</span>
+            <span class="rail-update-label">Updates</span>
+          </button>
+          <div class="win-controls" aria-label="Window controls">
+            <button type="button" class="win-btn" data-action="win-min" title="Minimize" aria-label="Minimize window">${icons.winMin}</button>
+            <button type="button" class="win-btn" id="win-max-btn" data-action="win-max" title="Maximize" aria-label="Maximize window">${icons.winMax}</button>
+            <button type="button" class="win-btn close" data-action="win-close" title="Close" aria-label="Close window">${icons.winClose}</button>
+          </div>
+        </div>
+      </header>
+
+      <div class="shell fw-shell">
+        <div class="workspace fw-workspace">
           <main class="canvas" id="canvas">
             <div class="canvas-inner">
-              <header class="page-head">
-                <h1 class="page-title" id="topbar-title">Play</h1>
-                <p class="page-meta" id="topbar-meta"></p>
+              <header class="page-head fw-page-head">
+                <div class="fw-page-head-copy">
+                  <h1 class="page-title" id="topbar-title">Play</h1>
+                  <p class="page-meta" id="topbar-meta"></p>
+                </div>
+                <div class="fw-head-actions">
+                  <button type="button" class="btn fw-btn-shaders" data-process="shaders" title="Translate and cache the game's shaders ahead of play">
+                    ${icons.shaders}<span>Prepare Shaders</span>
+                  </button>
+                  <button type="button" class="btn primary btn-launch fw-btn-play" id="topbar-launch" data-action="topbar-launch">
+                    ${icons.play}<span>Play</span>
+                  </button>
+                </div>
               </header>
-              <div class="update-banner" id="update-banner" role="region" aria-label="VODKA update" hidden></div>
+              <div class="update-banner" id="update-banner" role="region" aria-label="FineWine update" hidden></div>
               <div class="notice" id="notice" role="status" hidden></div>
               <div id="pane" role="tabpanel"></div>
             </div>
@@ -4398,7 +4833,7 @@ function mountShell(): void {
         </div>
       </div>
 
-      <footer class="actionbar">
+      <footer class="actionbar fw-statusbar">
         <button type="button" class="foot-status" data-action="rail-status" title="Show details">
           <span class="dot" id="rail-status-dot"></span>
           <span class="rail-status-text" id="rail-status-text" aria-live="polite">Initializing…</span>
@@ -4407,12 +4842,14 @@ function mountShell(): void {
             <span class="live-chip-label" id="topbar-live-label"></span>
           </span>
         </button>
-        <button type="button" class="btn text" data-process="shaders" title="Translate and cache the game's shaders ahead of play">
-          ${icons.shaders}<span>Prepare Shaders</span>
-        </button>
-        <button type="button" class="btn primary btn-launch" id="topbar-launch" data-action="topbar-launch">
-          ${icons.play}<span>Play</span>
-        </button>
+        <div class="fw-footer-links">
+          <button type="button" class="fw-mini-link fluxer" data-action="open-link" data-link="fluxer" title="Join upstream VODKA community on Fluxer">
+            ${icons.chat}<span>Fluxer</span>
+          </button>
+          <button type="button" class="fw-mini-link kofi" data-action="open-link" data-link="kofi" title="Support upstream author skuza on Ko-fi">
+            ${icons.kofi}<span>Support VODKA</span>
+          </button>
+        </div>
       </footer>
     </div>
 

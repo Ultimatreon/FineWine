@@ -62,6 +62,14 @@ pub struct LaunchOptions {
     pub allow_tearing: bool,
     pub vsync: bool,
     pub async_compute: bool,
+    pub host_vrs: String,
+    pub max_aniso: String,
+    pub host_float: bool,
+    pub queue_priority: String,
+    pub max_frame_latency: String,
+    pub fsr_fg_async: bool,
+    pub amd_mode: String,
+    pub apu_mode: String,
     pub weather_fix: bool,
     pub ds_triggers: bool,
     pub ds_trigger_strength: String,
@@ -97,6 +105,14 @@ impl Default for LaunchOptions {
             allow_tearing: true,
             vsync: false,
             async_compute: true,
+            host_vrs: "off".into(),
+            max_aniso: "default".into(),
+            host_float: false,
+            queue_priority: "high".into(),
+            max_frame_latency: "auto".into(),
+            fsr_fg_async: false,
+            amd_mode: "auto".into(),
+            apu_mode: "auto".into(),
             weather_fix: false,
             ds_triggers: true,
             ds_trigger_strength: "strong".into(),
@@ -119,7 +135,7 @@ pub struct Theme {
 impl Default for Theme {
     fn default() -> Self {
         Self {
-            preset: "ember".into(),
+            preset: "leonida".into(),
             colors: Default::default(),
         }
     }
@@ -146,6 +162,8 @@ pub struct Config {
     pub theme: Theme,
     #[serde(default = "default_language")]
     pub language: String,
+    #[serde(default, rename = "updaterRepo", alias = "updater_repo")]
+    pub updater_repo: String,
 }
 
 impl Default for Config {
@@ -155,8 +173,26 @@ impl Default for Config {
             launch: LaunchOptions::default(),
             theme: Theme::default(),
             language: default_language(),
+            updater_repo: String::new(),
         }
     }
+}
+
+fn is_valid_updater_repo(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let Some((owner, repo)) = trimmed.split_once('/') else {
+        return false;
+    };
+    !owner.is_empty()
+        && !repo.is_empty()
+        && !repo.contains('/')
+        && [owner, repo].iter().all(|part| {
+            part.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        })
 }
 
 impl Config {
@@ -303,8 +339,20 @@ impl Config {
             "Choose a supported DLSS INT8 mode"
         );
         ensure!(
+            is_valid_updater_repo(&self.updater_repo),
+            "Update repository must be empty or GitHub owner/repo"
+        );
+        ensure!(
             matches!(options.rt.as_str(), "hardware" | "off"),
             "Choose a ray tracing mode"
+        );
+        ensure!(
+            matches!(options.host_vrs.as_str(), "off" | "adaptive" | "auto" | "1x2" | "2x1" | "2x2"),
+            "Choose a valid Hardware VRS rate"
+        );
+        ensure!(
+            matches!(options.max_aniso.as_str(), "default" | "auto" | "4" | "8" | "16"),
+            "Choose a valid anisotropic filtering limit"
         );
         ensure!(
             SUPPORTED_LANGUAGES.contains(&self.language.as_str()),
@@ -340,7 +388,7 @@ impl Config {
         ensure!(
             matches!(
                 self.theme.preset.as_str(),
-                "ember" | "obsidian" | "paper" | "zinc" | "chalk"
+                "leonida" | "vice-keys" | "everglades" | "ember" | "obsidian" | "paper" | "zinc" | "chalk"
             ),
             "Unknown theme"
         );
@@ -419,7 +467,7 @@ pub fn validate_path(key: &str, path: &Path) -> Result<()> {
                     && path
                         .extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")),
-                "Select the VODKA executable (vodka.exe)"
+                "Select the FineWine Core executable (vodka.exe)"
             );
             ensure!(
                 !is_launcher_exe(path),
@@ -433,10 +481,22 @@ pub fn validate_path(key: &str, path: &Path) -> Result<()> {
             writable_dir(path)?;
         }
         "shaderReplace" => {
-            ensure!(
-                path.as_os_str().is_empty() || absolute(path)?.is_dir(),
-                "Select a shader replacement folder"
-            );
+            if !path.as_os_str().is_empty() {
+                let dirs: Vec<PathBuf> = env::split_paths(path)
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .collect();
+                ensure!(
+                    !dirs.is_empty(),
+                    "Select a shader replacement folder"
+                );
+                for dir in dirs {
+                    ensure!(
+                        absolute(&dir)?.is_dir(),
+                        "Shader replacement folder does not exist: {}",
+                        dir.display()
+                    );
+                }
+            }
         }
         "bindings" | "mfgUnlocker" => {
             let ext = if key == "bindings" { "ini" } else { "dll" };

@@ -1,10 +1,23 @@
 # Changelog
 
-## 0.5.5 — Warm Pipeline Manifest, Red Smoke Compiler Fix, Ray Reconstruction Moiré Fix, 16:10, Languages & Launcher Polish
+## 0.5.5 — FineWine · Leonida Edition (APU/UMA, Hybrid CPU, FSR Fallback, HW VRS, Launcher UI) + Warm Pipeline Manifest
 
-> **First launch after upgrading (~5–7 min one-time, >92% cache preserved):** Fixing the `narrow_guarded_selects` shader compiler bug triggers a one-time CPU DXIL re-translation and recompiles only the ~5% of pipelines (`~5,520` of `107,356`) whose DXIL actually changed — **over 92% of your existing D3D12 pipeline blobs remain cached on disk**. Every launch after that uses the new **Warm Pipeline Manifest** (`warm-manifest-v1.bin`) and completes startup in **~10 seconds**.
+> **Forked from [`larp`](https://github.com/larpcity/larp) / [VODKA](https://github.com/skuza-oss/vodka) (GPL-3.0-or-later)** with extended FineWine · Leonida optimizations for unified-memory APUs (e.g. Radeon 860M), 6–8 GB laptops, Ryzen hybrid CPUs, multi-GPU upscaling/frame generation, layered shader overrides, and the custom **FineWine Launcher**.
 
-### Startup Speed & Pipeline Caching
+### FineWine · Leonida Extended Features
+- **Redesigned FineWine Launcher & Leonida Color Themes (`launcher/` + `overlay.rs`):**
+  - Replaced VODKA's left-rail/bottom-footer layout with a horizontal glass top navigation bar, top-right Launch/Shaders header deck, Leonida twilight hero card, 4 one-click profile cards, and a 2-column quick cockpit grid.
+  - Added **Leonida Sunset** (`leonida`, default), **Vice Keys** (`vice-keys`), and **Everglades Dusk** (`everglades`) presets synced to the in-game `F9`/`F10` overlay (`LARP_OVERLAY_THEME`), plus custom 14-token color pickers.
+- **AMD Native Backend (`LARP_AMD_MODE`) & APU Unified Memory Mode (`LARP_APU_MODE`):**
+  - Auto-detects `PCI\VEN_1002` and `D3D12_FEATURE_ARCHITECTURE` UMA GPUs, skips NVAPI/Streamline/NGX stubs on non-NVIDIA hardware, combines `LOCAL` + `NON_LOCAL` DXGI budgets, caps 16 GB UMA laptops to a safe `7,680 MiB` (`7.5 GiB`) GPU/streaming ceiling via `GlobalMemoryStatusEx` (`LARP_UMA_BUDGET_MB`), and skips redundant `CacheCoherentUMA` host mirrors (`LARP_UMA_MIRROR=1` restores).
+- **Ryzen Zen 5 / 5c & Intel P+E Hybrid Core Scheduling (`crates/larp-core/src/cpusets.rs`):**
+  - Uses `GetSystemCpuSetInformation` + `SetThreadSelectedCpuSets` to pin frame/submission/translator threads to performance cores while offloading DirectStorage background decompression workers (`dstorage.rs`) to dense/efficiency cores (`LARP_HYBRID_PIN=0` disables).
+- **FSR 4 → 3.1 Automatic Fallback, Async FSR FG & Auto Mip-Bias Sharpening:**
+  - Added `ffxOverrideVersion` fallback in `ffx.rs` / `fsr.rs` / `fsrfg.rs` (overridable via `LARP_FSR_VERSION`), opt-in `LARP_FSR_FG_ASYNC=1`, XeSS 3.0.2 FG (`2×` NVIDIA/AMD, `2×–4×` Intel Arc), and automatic `LARP_MIP_BIAS=auto-soft` (FSR/XeSS) / `auto` (DLSS).
+- **Hardware D3D12 Tier-1 VRS, 6–8 GB VRAM Maximizer & Low-Latency Pipeline:**
+  - Added `ID3D12GraphicsCommandList5::RSSetShadingRate` (`LARP_HOST_VRS=adaptive|auto|1x2|2x1|2x2`, keeping UI at `1×1`), `LARP_MAX_ANISO` (`4×` on UMA), high-priority D3D12 queues (`LARP_QUEUE_PRIORITY`), Waitable Swapchain (`LARP_MAX_FRAME_LATENCY`), layered `LARP_SHADER_REPLACE` folder support, `LARP_HOST_FLOAT` launcher toggle, `44%` streaming pool cap on `>= 5.5 GiB` GPUs (`pager.rs`), expanded `192–768 MiB` mip retention, uncapped/70–120 FPS pacing, and PGO build hooks in `scripts/build-release.ps1`.
+
+### Startup Speed & Pipeline Caching (Upstream `0.5.5`)
 - **Near-instant warm launches via `warm-manifest-v1.bin` (ported from `larpcity/larp`):**
   - Persists a validated mapping from title pipeline keys to on-disk blob hashes (`crates/larp-gpu/src/pipeline/manifest.rs`), skipping ~97% of already-cached graphics pipelines (`~104,665` of `107,356` in ~70 ms) without re-translating shaders or rebuilding host descriptions (`LARP_WARM_MANIFEST=0|1|verify`, default on).
 - **Hide "Compiling pipelines" banner option (#223):**
@@ -30,14 +43,14 @@
 
 ### Languages, Controls & Launcher Quality-of-Life
 - **In-game Language selector + 12-language Launcher UI (#231, building on PR #137 by @megumiss):**
-  - Added **Game Language** in **Settings → Game & Paths** (`LARP_GAME_LANGUAGE`, supporting all 13 GTA VI locales via `GetUserDefaultLocaleName` and `XPackageGetUserLocale`).
+  - Added **Game Language** in **Settings → Game & Paths** (`LARP_GAME_LANGUAGE`, supporting all 13 title locales via `GetUserDefaultLocaleName` and `XPackageGetUserLocale`).
   - Added **Launcher Language** selector supporting 12 languages: English, Simplified Chinese, Traditional Chinese, Spanish, Portuguese (Brazil), French, German, Russian, Italian, Polish, Turkish, and Korean.
 - **Auto-minimize launcher while playing:**
   - Automatically minimizes `vodka-launcher.exe` when the game starts and restores it on exit (default on; helps prevent WebView2 from interfering with NVIDIA Instant Replay / ShadowPlay).
 - **Configurable Texture Retention Cache Budget in Launcher (#263):**
   - Exposed **Texture Retention Cache Budget (MiB)** (`LARP_KEPT_MIPS_MB`) under **Settings → Advanced** so 16–32 GB GPUs can keep more streamed texture mips resident in VRAM.
 - **Right-stick minigame KBM prompts & control-enabled detection:**
-  - Replaced `(R)` right-stick prompt glyphs in KBM mode with `Mouse` / directional mouse labels (`crates/larp-game/src/prompts.rs`) and upgraded `native_actions.rs` to check GTA VI's per-control resolved enabled bit (`[control + 0x158] & 2`).
+  - Replaced `(R)` right-stick prompt glyphs in KBM mode with `Mouse` / directional mouse labels (`crates/larp-game/src/prompts.rs`) and upgraded `native_actions.rs` to check the title's per-control resolved enabled bit (`[control + 0x158] & 2`).
 
 ## 0.5.4 — 8 GB VRAM DLSS Frame Gen Hotfix, 32 GB Compile RAM Guard & PC Setup Pagefile Fix (No Shader Recompile)
 
@@ -266,7 +279,7 @@ Drop-in update over `v0.4.4` with **0% DXIL shader-cache and 0% PSO-cache invali
   - Handles two-plane HDR10 presentation (Series S HUD plane over HDR10 scene) with sRGB→BT.2020→PQ UI conversion at configurable paper white (`LARP_HDR_PAPER_WHITE`, default 150 nits), PQ-encodes the in-game `F9`/`F10` overlays, and wires `TRANSFER_PQ` into FSR Frame Generation.
   - Selectable via **VODKA Launcher** (**Settings → Graphics → HDR10**), the in-game **F10 → Picture** menu, `settings.ini` (`hdr = on | off`), or `LARP_HDR=1`.
 - **Moved Ray Tracing Off to Advanced (`launcher`):**
-  - Removed **Ray tracing** from the **Play** screen Quick Settings and moved it to **Settings → Advanced** with a clear warning, since GTA VI relies on hardware RTGI/reflections and turning RT Off causes broken indoor lighting and blown-out bloom.
+  - Removed **Ray tracing** from the **Play** screen Quick Settings and moved it to **Settings → Advanced** with a clear warning, since Xbox Series titles relying on hardware RTGI/reflections require RT enabled to avoid broken indoor lighting and blown-out bloom.
 - **Friendly Missing `shader-replace` Pre-Launch Check (`launcher`):**
   - Validates that the `shader-replace` folder exists beside `vodka.exe` before launching and shows a clear message telling users to extract the full `vodka-win64.zip` archive instead of failing with exit code 1.
 
@@ -291,7 +304,7 @@ Drop-in update over `v0.4.2` with **0% DXIL shader-cache and 0% PSO-cache invali
   - Default upscaler sharpening is now subtle **`0.2` HDR-safe RCAS** (`Auto (0.2)`), easily adjustable (`0.1`–`1.0`) or disabled (`Off`) live.
 - **Native Hybrid Rockstar PC Keyboard & Mouse Support (ported from `CNF-Mouse-Keyboard`, `Night6767/NativeKeyboardandMouse`, `Darner`, and `larpcity/larp`, GPL-3.0-or-later):**
   - **Surgical Native RAGE Action Bridge (`larp-hle/native_actions.rs`):** Scroll-wheel weapon switching (`WheelUp`/`WheelDown` on foot and in Weapon Wheel, leaving Map zoom & Menus untouched), `H` headlights without ducking, `G` quick-throw / detonate explosives, `X` swap camera shoulder while aiming (suppresses jump), `Ctrl` underwater dive, `RMB` car/boat drive-by aim without braking or opening Weapon Wheel, and **0 ms** instant minigame right-stick detection (lockpicking, hotwiring, fishing).
-  - **Per-Seat Driving, Boats, Aircraft & Smart Camera Auto-Center (`larp-hle/vehicle.rs`, `mouselook.rs`):** Land vehicles (`W`/`S` gas/brake, `Shift`/`Ctrl` lean, `Space` handbrake, `LMB` fire, `RMB` aim), boats (`Space` stays boat-to-boat jump), Cinematic Camera (`Space` Auto Drive, `LMB`/`RMB` speed), aircraft (`Q`/`E` rudder yaw, `Space` fire), wheelchair detection, and `VehicleAutoCenter = auto` (1.5 s GTA V PC free-look hold, `F8` cycles live).
+  - **Per-Seat Driving, Boats, Aircraft & Smart Camera Auto-Center (`larp-hle/vehicle.rs`, `mouselook.rs`):** Land vehicles (`W`/`S` gas/brake, `Shift`/`Ctrl` lean, `Space` handbrake, `LMB` fire, `RMB` aim), boats (`Space` stays boat-to-boat jump), Cinematic Camera (`Space` Auto Drive, `LMB`/`RMB` speed), aircraft (`Q`/`E` rudder yaw, `Space` fire), wheelchair detection, and `VehicleAutoCenter = auto` (1.5 s PC free-look hold, `F8` cycles live).
   - **PC Keyboard Key-Cap & PlayStation Button Prompts (`larp-game/prompts.rs`, `Prompts = auto`):** Replaces on-screen Xbox icons with crisp vector PC key caps dynamically matching `bindings.ini` (switchable to `auto`, `keys`, `xbox`, or `playstation`).
   - **Live `F10 → Controls` Editor & Upgraded Launcher Keybinds Tab (`menu.rs`, `bindings.rs`, `launcher`):** Live in-game rebinding (including `Mouse1`–`Mouse5` and `CapsLock`) with atomic saves, `0xE000` extended scan codes, Settings header/separator hover skip & scroll-edge clipping, controller coexistence without stationary mouse stealing focus, automatic default `bindings.ini` creation, and `Classic` in-game controller scheme reminders.
 

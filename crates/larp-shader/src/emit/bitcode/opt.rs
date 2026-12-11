@@ -2171,11 +2171,35 @@ impl Module {
                     match (op, fa, fb) {
                         (Bin::Add, _, Some(y)) if y == 0.0 => return Some(a),
                         (Bin::Add, Some(x), _) if x == 0.0 => return Some(b),
+                        (Bin::Add, None, None)
+                            if self.negated_float(b) == Some(a)
+                                || self.negated_float(a) == Some(b) =>
+                        {
+                            return Some(self.f32(0));
+                        }
                         (Bin::Sub, Some(x), _) if x == 0.0 => return self.negated_float(b),
                         (Bin::Sub, _, Some(y)) if y == 0.0 => return Some(a),
                         (Bin::Sub, _, _) if a == b => return Some(self.f32(0)),
                         (Bin::Mul, _, Some(y)) if y == 1.0 => return Some(a),
                         (Bin::Mul, Some(x), _) if x == 1.0 => return Some(b),
+                        (Bin::Mul, _, Some(y)) if y == -1.0 => {
+                            if let Some(na) = self.negated_float(a) {
+                                return Some(na);
+                            }
+                            let zero = self.f32(0);
+                            self.insts[i as usize].op = Op::Bin(Bin::Sub, zero, a);
+                            *changed = true;
+                            return None;
+                        }
+                        (Bin::Mul, Some(x), _) if x == -1.0 => {
+                            if let Some(nb) = self.negated_float(b) {
+                                return Some(nb);
+                            }
+                            let zero = self.f32(0);
+                            self.insts[i as usize].op = Op::Bin(Bin::Sub, zero, b);
+                            *changed = true;
+                            return None;
+                        }
                         (Bin::Mul, _, Some(y)) if y == 0.0 => return Some(self.f32(0)),
                         (Bin::Mul, Some(x), _) if x == 0.0 => return Some(self.f32(0)),
                         (Bin::Mul, None, Some(y)) => {
@@ -9577,8 +9601,15 @@ mod tests {
         let h = m.call(b, f16_fn, vec![op130, fmad_id]);
         let mask16 = m.i32(0xFFFF);
         let masked = m.bin(b, Bin::And, h, mask16);
+        // (-1.0) * (-x) -> x and (-x) + x -> 0.0
+        let neg_x = m.bin(b, Bin::Sub, zero, x);
+        let neg_one = m.f32((-1.0f32).to_bits());
+        let mul_neg1 = m.bin(b, Bin::Mul, neg_x, neg_one);
+        let cancel_neg = m.bin(b, Bin::Add, x, neg_x);
         let ptr_i = m.global("out", i32t, 3);
         m.store(b, ptr_f, div4);
+        m.store(b, ptr_f, mul_neg1);
+        m.store(b, ptr_f, cancel_neg);
         m.store(b, ptr_i, masked);
         m.terminate(b, Term::Ret);
 
@@ -9593,7 +9624,13 @@ mod tests {
             instruction(&m, fmad_id),
             Op::Bin(Bin::Add, a, c) if *a == div4 && m.f32_value(*c) == Some(8.0)
         ));
-        let last = *m.blocks[b].body.last().unwrap();
+        let body = &m.blocks[b].body;
+        assert!(matches!(m.insts[body[body.len() - 3] as usize].op, Op::Store(_, v) if v == x));
+        assert!(matches!(
+            m.insts[body[body.len() - 2] as usize].op,
+            Op::Store(_, v) if m.f32_value(v) == Some(0.0)
+        ));
+        let last = *body.last().unwrap();
         assert!(matches!(m.insts[last as usize].op, Op::Store(_, v) if v == h));
         assert!(m.funcs.iter().all(|f| f.name != "dx.op.tertiary.f32"));
     }

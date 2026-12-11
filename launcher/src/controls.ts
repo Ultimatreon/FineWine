@@ -19,7 +19,7 @@ export const pathFields: PathFieldMeta[] = [
   },
   {
     key: 'larpExe',
-    label: 'VODKA Core (vodka.exe)',
+    label: 'FineWine Core (vodka.exe)',
     shortLabel: 'vodka.exe',
     ext: 'exe',
     help: 'Path to vodka.exe',
@@ -46,11 +46,11 @@ export const pathFields: PathFieldMeta[] = [
   },
   {
     key: 'shaderReplace',
-    label: 'Shader Replacements Folder',
+    label: 'Shader Override Folder(s)',
     shortLabel: 'Shaders',
     optional: true,
-    advanced: true,
-    help: 'Leave blank to use bundled shader-replace/',
+    advanced: false,
+    help: 'Optional custom .dxil shader folder(s) — layers over bundled shader-replace/ (separate multiple paths with ;)',
   },
 ]
 
@@ -203,6 +203,91 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'hostVrs',
+    label: 'Hardware VRS (D3D12 Tier 1)',
+    description: 'Applies hardware Variable Rate Shading to 3D passes while keeping UI/HUD crisp at 1×1. Adaptive scales dynamically between 1×1, 1×2, and 2×2 from live frame time.',
+    control: 'select',
+    choices: [
+      ['off', 'Off'],
+      ['adaptive', 'Adaptive · Dynamic Frame-Time Scaling'],
+      ['auto', 'Auto (APU 2×2 / dGPU 1×2)'],
+      ['1x2', '1×2 (Subtle · Best Quality)'],
+      ['2x1', '2×1 (Subtle Horizontal)'],
+      ['2x2', '2×2 (Max Raw FPS Boost)'],
+    ],
+  },
+  {
+    key: 'maxAniso',
+    label: 'Anisotropic Filtering Cap',
+    description: 'Clamps sampler anisotropy (16× down to 4×) to save memory bandwidth on APUs and 6 GB laptops. Auto caps UMA APUs at 4×.',
+    control: 'select',
+    choices: [
+      ['default', 'Default (16×)'],
+      ['auto', 'Auto (4× on APU / 16× dGPU)'],
+      ['4', '4× (Bandwidth Saver)'],
+      ['8', '8× (Balanced)'],
+      ['16', '16× (Maximum)'],
+    ],
+  },
+  {
+    key: 'hostFloat',
+    label: 'NVIDIA Fast Float Lowering',
+    description: 'Enables native FMax/FMin, med3 clamp, and legacy mul fast-float shader paths (LARP_HOST_FLOAT=1) on NVIDIA RTX GPUs for lower ALU/register pressure.',
+    control: 'toggle',
+  },
+  {
+    key: 'queuePriority',
+    label: 'D3D12 GPU Queue Priority',
+    description: 'Sets graphics and async compute command queue scheduling priority relative to Windows background apps (LARP_QUEUE_PRIORITY).',
+    control: 'select',
+    choices: [
+      ['high', 'High (Recommended)'],
+      ['realtime', 'Realtime (Max GPU Priority)'],
+      ['normal', 'Normal (Standard Windows)'],
+    ],
+  },
+  {
+    key: 'maxFrameLatency',
+    label: 'DXGI Max Queued Frames',
+    description: 'Waitable swapchain frame queue depth when Streamline/XeSS FG is off (LARP_MAX_FRAME_LATENCY). Lower cuts input lag; higher smooths pacing.',
+    control: 'select',
+    choices: [
+      ['auto', 'Auto (2 Frames)'],
+      ['1', '1 Frame (Lowest Input Lag)'],
+      ['2', '2 Frames (Balanced)'],
+      ['3', '3 Frames (Max Smoothing)'],
+      ['off', 'Off (Standard Swapchain)'],
+    ],
+  },
+  {
+    key: 'fsrFgAsync',
+    label: 'FSR Frame Gen Async Compute',
+    description: 'Runs AMD FidelityFX 3.1/4 optical-flow & frame interpolation asynchronously (LARP_FSR_FG_ASYNC=1) to overlap with rendering on RDNA/Arc/RTX GPUs.',
+    control: 'toggle',
+  },
+  {
+    key: 'amdMode',
+    label: 'AMD Native Backend (FSR 3.1/4 + DX12)',
+    description: 'Auto detects PCI\\VEN_1002 and non-NVIDIA GPUs to skip NVIDIA NVAPI/Streamline/NGX stubs and route directly through AMD FidelityFX (LARP_AMD_MODE).',
+    control: 'segmented',
+    choices: [
+      ['auto', 'Auto (VEN_1002)'],
+      ['on', 'Force On'],
+      ['off', 'Off'],
+    ],
+  },
+  {
+    key: 'apuMode',
+    label: 'APU / Unified Memory Mode (UMA)',
+    description: 'Auto detects integrated UMA graphics (e.g. Radeon 860M) to cap shared VRAM pools at 7.5 GiB (16 GB RAM safe), skip duplicate RAM mirror copies, and schedule Zen 5/5c CPU cores.',
+    control: 'segmented',
+    choices: [
+      ['auto', 'Auto (UMA)'],
+      ['on', 'Force On'],
+      ['off', 'Off'],
+    ],
+  },
+  {
     key: 'lazyPipelines',
     label: 'Lazy Pipeline Compilation',
     description: 'Developer/benchmark shortcut — keep Off for normal gameplay to avoid 2–8s single-threaded compile freezes.',
@@ -240,7 +325,7 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'mipBias',
     label: 'Texture Mip Bias',
-    description: 'Overrides layer texture mip bias. Negative values make textures sharper.',
+    description: 'Auto applies log2(render/display) sharpness for FSR/XeSS or DLSS. Negative sharpens (-0.5); positive (+0.5 to +1.0) lowers mip resolution to cut APU RAM bandwidth.',
     control: 'decimal',
     placeholder: 'Auto',
   },
@@ -265,7 +350,7 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'keptMipsMb',
     label: 'Texture Retention Cache Budget',
-    description: 'Optional MiB cap (LARP_KEPT_MIPS_MB) for keeping streamed texture mips resident in VRAM. Leave blank for Auto (128–512 MiB); 16–32 GB GPUs can raise this (e.g. 1024–2048) to reduce re-uploads.',
+    description: 'Optional MiB cap (LARP_KEPT_MIPS_MB) for keeping streamed texture mips resident in VRAM. Leave blank for Auto (192–768 MiB); 16–32 GB GPUs can raise this (e.g. 1024–2048) to reduce re-uploads.',
     control: 'integer',
     min: 1,
     placeholder: 'Auto',
@@ -442,6 +527,22 @@ export const postfxFields: string[] = [
 /** World detail & population: lower to cut CPU load in the city (applied live). */
 export const worldFields: string[] = ['draw_scale', 'crowd_density', 'traffic_density']
 
+/** High-impact GPU & ray-tracing tuning fields surfaced directly on Graphics. */
+export const perfTuningFields: string[] = [
+  'amdMode',
+  'apuMode',
+  'hostVrs',
+  'maxAniso',
+  'hostFloat',
+  'vrs_enabled',
+  'bvh_quality',
+  'rt_directional_shadows',
+  'rt_local_shadows',
+  'volumetrics_quality',
+  'reflection_quality',
+  'global_illumination_quality',
+]
+
 /** Dedicated Upscaling & Frame Gen tab fields. */
 export const upscalingTabFields: string[] = [
   'upscaler',
@@ -453,17 +554,20 @@ export const upscalingTabFields: string[] = [
   'upscaler_sharpener',
   'frame_generation',
   'frame_generator',
+  'fsrFgAsync',
   'useMfgUnlocker',
   'reflex',
 ]
 
 /** Game & everyday paths tab (launch preference + core user directories). */
 export const gameTabLaunchFields: string[] = ['gameLanguage', 'autoMinimize', 'skipIntro', 'weatherFix']
-export const gameTabPathKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir', 'bindings']
+export const gameTabPathKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir', 'bindings', 'shaderReplace']
 
 /** Advanced tuning fields moved cleanly out of everyday tabs. */
 export const advancedEngineFields: string[] = [
   'asyncCompute',
+  'queuePriority',
+  'maxFrameLatency',
   'lazyPipelines',
   'subrenderWorkers',
   'mipBias',
@@ -485,7 +589,7 @@ export const friendlyDescriptions: Record<string, string> = {
   display_mode: 'Borderless fills the whole monitor with Direct Flip and instant Alt+Tab (default). Windowed uses a standard movable frame. Alt+Enter toggles anytime.',
   hdr: 'HDR10 output (BT.2020 PQ). Requires Windows HDR enabled on an HDR display; falls back cleanly to SDR otherwise (applies on next launch).',
   resolution: 'Output display resolution. 16:10 sizes (2560×1600, 1920×1200, ...) turn on the bundled any-resolution patches (VI-Ultrawide) automatically; uw-options.ini is not used with them.',
-  frame_rate: 'Target frame-rate cap. Leave Auto or pick 60 for smooth pacing.',
+  frame_rate: 'Target frame-rate cap (20–120 or Uncapped). Pick 70, 75, or Uncapped to run past the 60 FPS console limit.',
   upscaler: 'Render at a lower internal resolution and reconstruct cleanly with DLSS, FSR, or XeSS.',
   upscaler_mode: 'Higher quality renders more native pixels; Performance gives more FPS. Native / DLAA renders at full resolution for the best image (Series X only, needs the most VRAM).',
   ray_reconstruction: 'Replaces built-in spatial RT denoisers with NVIDIA DLSS Ray Reconstruction (Preset F). Requires nvngx_dlssd.dll in Runtimes.',
@@ -523,13 +627,6 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
   hdr: [
     { value: 'default', label: 'Off', matches: ['default', 'off'] },
     { value: 'on', label: 'On' },
-  ],
-  frame_rate: [
-    { value: 'default', label: 'Auto' },
-    { value: '20', label: '20' },
-    { value: '30', label: '30' },
-    { value: '40', label: '40' },
-    { value: '60', label: '60' },
   ],
   upscaler: [
     { value: 'default', label: 'Auto' },
@@ -623,7 +720,7 @@ export const runtimeHighlights: Record<string, string> = {
 /* Crisp 1.5px stroke monochrome SVG icons (100% inline, CSP 'self' compliant) */
 export const icons = {
   setup: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8 13.2 4v3.6c0 3.1-2.2 5.6-5.2 6.6-3-1-5.2-3.5-5.2-6.6V4L8 1.8Z"/><path d="m5.6 8 1.7 1.7 3.2-3.4"/></svg>`,
-  brand: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M7.5 7.5 12 16.5l4.5-9" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  brand: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2.2 20.5 7 20.5 17 12 21.8 3.5 17 3.5 7"/><path d="M5.5 13.8h13M8 10.6a4 4 0 0 1 8 0"/><path d="M7.5 17h9"/></svg>`,
   play: `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.2 2.8a.6.6 0 0 1 .9-.52l8.1 4.8a.6.6 0 0 1 0 1.04l-8.1 4.8a.6.6 0 0 1-.9-.52V2.8Z"/></svg>`,
   stop: `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.2"/></svg>`,
   shaders: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2 13.5 5.4v5.2L8 13.8 2.5 10.6V5.4L8 2.2Z"/><path d="M2.5 5.4 8 8.6l5.5-3.2M8 8.6v5.2"/></svg>`,

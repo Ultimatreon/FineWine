@@ -1,11 +1,12 @@
 //! Our own compiled shaders in place of the translator's output, chosen by
 //! the title program's hash (the binding contract: `shaders/replace/README.md`).
 //!
-//! The folder ([`folder`]) is `LARP_SHADER_REPLACE=<folder>` when that is
-//! set, else the first that exists of `shader-replace` in the executable's
-//! folder (a distribution's layout) and `..\..\shader-replace` from it (the
-//! build tree: the executable is `target\<target>\<profile>\larp.exe`,
-//! and the build compiles the replacements into `target\shader-replace`).
+//! The folder list ([`folders`]) is `LARP_SHADER_REPLACE=<dir1>[;<dir2>...]`
+//! when that is set (earlier folders override later ones per `<hash>.<stage>`),
+//! else the first that exists of `shader-replace` in the executable's folder
+//! (a distribution's layout) and `..\..\shader-replace` from it (the build
+//! tree: the executable is `target\<target>\<profile>\larp.exe`, and the build
+//! compiles the replacements into `target\shader-replace`).
 //! `larp run` and `translate` stop at their start, with the folders
 //! they looked for, when none is found or it cannot be read ([`open`]):
 //! the programs the layer runs are those with their replacements.
@@ -207,11 +208,10 @@ fn file(hash: &str, stage: &str) -> Option<&'static File> {
     files().get(&(ReplacementHash::parse(hash)?, stage))
 }
 
-/// Reads the folder, once. Called at the start of `larp run` and
-/// `translate`, before any program is translated; each stops on the error,
-/// which names the folders looked for.
+/// Reads the replacement folder(s), once. Called at the start of `larp run`
+/// and `translate`, before any program is translated; each stops on error.
 pub fn open() -> Result<(), String> {
-    FOLDER.get_or_init(|| folder().and_then(|dir| read(&dir))).as_ref().map(|_| ()).map_err(Clone::clone)
+    FOLDER.get_or_init(|| folders().and_then(|dirs| read_all(&dirs))).as_ref().map(|_| ()).map_err(Clone::clone)
 }
 
 /// The usable files, read by [`open`] at the start.
@@ -269,25 +269,66 @@ pub(crate) fn identity() -> [u8; 32] {
     })
 }
 
-/// The replacements' folder: `LARP_SHADER_REPLACE` when set, else the
-/// first that exists of `<executable's folder>\shader-replace` and
+fn parse_folders_env(raw: &std::ffi::OsStr) -> Result<Vec<PathBuf>, String> {
+    let dirs: Vec<PathBuf> = std::env::split_paths(raw).filter(|p| !p.as_os_str().is_empty()).collect();
+    if dirs.is_empty() {
+        return Err("no replacement shaders: LARP_SHADER_REPLACE is set but empty".to_owned());
+    }
+    Ok(dirs)
+}
+
+/// The replacements' folder list: `LARP_SHADER_REPLACE` (`;` / path-list
+/// separated, earlier folders override later ones), else the first that exists
+/// of `<executable's folder>\shader-replace` and
 /// `<executable's folder>\..\..\shader-replace`.
-fn folder() -> Result<PathBuf, String> {
-    if let Some(dir) = std::env::var_os("LARP_SHADER_REPLACE") {
-        return Ok(PathBuf::from(dir));
+fn folders() -> Result<Vec<PathBuf>, String> {
+    if let Some(raw) = std::env::var_os("LARP_SHADER_REPLACE") {
+        return parse_folders_env(&raw);
     }
     let exe = std::env::current_exe()
         .map_err(|e| format!("no replacement shaders: the executable's folder is not known ({e})"))?;
     let at = exe.parent().unwrap_or(Path::new("."));
     let looked: Vec<PathBuf> =
         [Some(at), at.parent().and_then(Path::parent)].into_iter().flatten().map(|d| d.join("shader-replace")).collect();
-    looked.iter().find(|d| d.is_dir()).cloned().ok_or_else(|| {
+    looked.iter().find(|d| d.is_dir()).cloned().map(|d| vec![d]).ok_or_else(|| {
         let looked: Vec<String> = looked.iter().map(|d| d.display().to_string()).collect();
         format!(
             "no replacement shaders: none of these folders exists: {} (LARP_SHADER_REPLACE=<folder> names another)",
             looked.join(", ")
         )
     })
+}
+
+fn merge_layers<V>(layers: impl IntoIterator<Item = HashMap<ReplacementKey, V>>) -> (HashMap<ReplacementKey, V>, usize) {
+    let mut merged = HashMap::new();
+    let mut overridden = 0usize;
+    for layer in layers {
+        for (key, value) in layer {
+            if merged.contains_key(&key) {
+                overridden += 1;
+            } else {
+                merged.insert(key, value);
+            }
+        }
+    }
+    (merged, overridden)
+}
+
+fn read_all(dirs: &[PathBuf]) -> Result<HashMap<ReplacementKey, File>, String> {
+    let mut layers = Vec::with_capacity(dirs.len());
+    for dir in dirs {
+        layers.push(read(dir)?);
+    }
+    let (merged, overridden) = merge_layers(layers);
+    if dirs.len() > 1 {
+        tracing::info!(
+            folders = dirs.len(),
+            total_usable = merged.len(),
+            overridden,
+            "shader replacements: layered folders merged (first directory takes priority)"
+        );
+    }
+    Ok(merged)
 }
 
 /// Replacements that shipped broken and are no longer shipped. A launcher
@@ -948,7 +989,9 @@ pub(crate) fn report() {
 
 #[cfg(test)]
 mod tests {
-    use super::{ReplacementHash, key, retired};
+    use super::{ReplacementHash, key, merge_layers, parse_folders_env, retired};
+    use std::collections::HashMap;
+    use std::path::PathBuf;
 
     #[test]
     fn retired_replacements_match_whole_names_only() {
@@ -968,5 +1011,22 @@ mod tests {
         for invalid in ["0000CAED66EEA3B1", "0000caed66eea3", "0000caed66eea3bZ"] {
             assert!(ReplacementHash::parse(invalid).is_none());
         }
+    }
+
+    #[test]
+    fn layered_folders_prefer_earlier_directory_overrides() {
+        let joined = std::env::join_paths([PathBuf::from("C:/custom/shaders"), PathBuf::from("D:/FineWine/shader-replace")]).unwrap();
+        let parsed = parse_folders_env(&joined).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert!(parse_folders_env(std::ffi::OsStr::new("")).is_err());
+
+        let k1 = (ReplacementHash(0x1111_2222_3333_4444), "compute");
+        let k2 = (ReplacementHash(0xaaaa_bbbb_cccc_dddd), "pixel");
+        let first = HashMap::from([(k1, "override")]);
+        let second = HashMap::from([(k1, "bundled"), (k2, "bundled")]);
+        let (merged, overridden) = merge_layers([first, second]);
+        assert_eq!(overridden, 1);
+        assert_eq!(merged.get(&k1), Some(&"override"));
+        assert_eq!(merged.get(&k2), Some(&"bundled"));
     }
 }

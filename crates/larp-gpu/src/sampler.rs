@@ -118,6 +118,39 @@ impl Fields {
     }
 }
 
+/// Optional hardware anisotropy ceiling (`LARP_MAX_ANISO=1..=16` or `auto`
+/// which caps UMA APUs at 4× to save DDR5/LPDDR5X memory bandwidth).
+fn max_anisotropy_cap() -> u32 {
+    static CAP: OnceLock<u32> = OnceLock::new();
+    *CAP.get_or_init(|| {
+        let raw = std::env::var("LARP_MAX_ANISO").unwrap_or_default();
+        let trimmed = raw.trim();
+        if trimmed.eq_ignore_ascii_case("auto") {
+            let is_uma = crate::host::host().is_some_and(|h| h.is_cache_coherent_uma());
+            let cap = if is_uma { 4 } else { 16 };
+            tracing::info!(max_anisotropy = cap, is_uma, "sampler: auto LARP_MAX_ANISO");
+            return cap;
+        }
+        if let Ok(n) = trimmed.parse::<u32>() {
+            let cap = n.clamp(1, 16);
+            tracing::info!(max_anisotropy = cap, "sampler: capped via LARP_MAX_ANISO");
+            return cap;
+        }
+        16
+    })
+}
+
+fn clamp_anisotropy_with(mut desc: D3D12_SAMPLER_DESC, cap: u32) -> D3D12_SAMPLER_DESC {
+    if cap < 16 && desc.MaxAnisotropy > cap {
+        desc.MaxAnisotropy = cap.max(1);
+    }
+    desc
+}
+
+pub(crate) fn clamp_anisotropy(desc: D3D12_SAMPLER_DESC) -> D3D12_SAMPLER_DESC {
+    clamp_anisotropy_with(desc, max_anisotropy_cap())
+}
+
 /// The console's sampler description (27 words): flags, magnification,
 /// minification, mip and depth filters, filter mode, three address modes,
 /// minimum and maximum LOD, LOD bias, secondary bias, anisotropy, its bias
@@ -172,5 +205,10 @@ mod tests {
         ] {
             assert_eq!(excluded.host(offset).MipLODBias, linear.bias);
         }
+
+        let aniso_desc = Fields { mag: 3, min: 3, anisotropy: 16, ..linear }.host(|| 0.0);
+        assert_eq!(aniso_desc.MaxAnisotropy, 16);
+        assert_eq!(super::clamp_anisotropy_with(aniso_desc, 4).MaxAnisotropy, 4);
+        assert_eq!(super::clamp_anisotropy_with(aniso_desc, 16).MaxAnisotropy, 16);
     }
 }

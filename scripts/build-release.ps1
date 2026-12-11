@@ -16,6 +16,10 @@ Packages existing builds. Both must carry a build ID of the current commit, from
 of this script.
 .PARAMETER AllowDirty
 Packages a checkout with uncommitted changes to tracked files (test builds only).
+.PARAMETER PgoGenerate
+Instruments vodka.exe for Profile-Guided Optimization under <TargetDir>\pgo-data.
+.PARAMETER PgoUse
+Builds vodka.exe with a merged LLVM .profdata file for maximum CPU prep speed.
 .EXAMPLE
 .\scripts\build-release.ps1 -TargetDir F:\DevCaches\vodka-fat
 #>
@@ -24,6 +28,8 @@ param(
     [string]$TargetDir = $env:CARGO_TARGET_DIR,
     [switch]$SkipBuild,
     [switch]$AllowDirty,
+    [switch]$PgoGenerate,
+    [string]$PgoUse = '',
     [switch]$Help
 )
 
@@ -167,9 +173,24 @@ if ($SkipBuild) {
     if ($LASTEXITCODE -ne 0) { throw "pnpm failed to start ('$($pnpm -join ' ') --version')." }
 
     # vodka.exe: fat LTO and one codegen unit, as the published builds are.
+    $rustFlags = '-C target-cpu=x86-64-v3'
+    if ($PgoGenerate -and $PgoUse) { throw 'Pass either -PgoGenerate or -PgoUse, not both.' }
+    if ($PgoGenerate) {
+        $pgoDir = Join-Path $TargetDir 'pgo-data'
+        New-Item -ItemType Directory -Path $pgoDir -Force | Out-Null
+        $rustFlags = "$rustFlags -C profile-generate=$pgoDir"
+        Write-Host "Building PGO-instrumented vodka.exe (collect profiles in '$pgoDir', merge with llvm-profdata, then rebuild with -PgoUse)."
+    } elseif ($PgoUse) {
+        $pgoProfile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PgoUse)
+        if (-not (Test-Path -LiteralPath $pgoProfile -PathType Leaf)) {
+            throw "PGO profile not found at '$pgoProfile'."
+        }
+        $rustFlags = "$rustFlags -C profile-use=$pgoProfile -C llvm-args=-pgo-warn-missing-function"
+        Write-Host "Building PGO-optimized vodka.exe using '$pgoProfile'."
+    }
     Invoke-Build $repo @{
         DXC = $dxc
-        RUSTFLAGS = '-C target-cpu=x86-64-v3'
+        RUSTFLAGS = $rustFlags
         CARGO_ENCODED_RUSTFLAGS = $null
         CARGO_TARGET_DIR = $TargetDir
         CARGO_PROFILE_RELEASE_LTO = 'fat'

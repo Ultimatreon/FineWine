@@ -497,7 +497,13 @@ fn memory_cap(ram_gib: Option<u64>) -> usize {
 }
 
 fn dstorage_workers_for(ram_gib: Option<u64>, parallelism: usize) -> usize {
-    parallelism.max(1).min(memory_cap(ram_gib))
+    let base = memory_cap(ram_gib);
+    let boosted = if matches!(ram_gib, Some(gb) if (12..=16).contains(&gb)) && parallelism >= 12 {
+        base.max(6)
+    } else {
+        base
+    };
+    parallelism.max(1).min(boosted)
 }
 
 /// The scheduler, with its workers started on first use; `None` if not
@@ -577,6 +583,7 @@ fn depth_now() -> (usize, usize) {
 
 /// A worker: runs the next read of the most deserving queue.
 fn work(scheduler: &'static Scheduler) {
+    larp_core::cpusets::prefer_efficiency_cores();
     #[cfg(windows)]
     // SAFETY: pseudo-handle is valid for the current thread; keep decompression at NORMAL
     // so Windows never starves world/map streaming behind game threads on 6C/12T CPUs (#185),
@@ -1537,8 +1544,10 @@ mod queue_tests {
 
     #[test]
     fn dstorage_workers_are_capped_by_installed_memory() {
-        assert_eq!(dstorage_workers_for(Some(15), 16), 4);
-        assert_eq!(dstorage_workers_for(Some(16), 16), 4);
+        assert_eq!(dstorage_workers_for(Some(8), 16), 4);
+        assert_eq!(dstorage_workers_for(Some(15), 8), 4);
+        assert_eq!(dstorage_workers_for(Some(15), 16), 6);
+        assert_eq!(dstorage_workers_for(Some(16), 12), 6);
         assert_eq!(dstorage_workers_for(Some(17), 16), 6);
         assert_eq!(dstorage_workers_for(Some(23), 16), 6);
         assert_eq!(dstorage_workers_for(Some(24), 16), 6);

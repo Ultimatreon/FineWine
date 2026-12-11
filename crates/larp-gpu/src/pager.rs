@@ -167,16 +167,24 @@ pub fn install(title: Title, in_flight: fn(usize, usize) -> bool, budget: Option
 }
 
 /// The target for scaling streaming categories. Use the explicit target when
-/// present. For an adapter under 10 GiB, otherwise use a third of the lesser
-/// of its dedicated memory and the current process budget, rounded to 64 KiB.
+/// present. For adapters under 10 GiB, scale dynamically so 6–8 GiB GPUs get
+/// 44% (`* 11 / 25`) for crisp streamed textures and geometry while 4 GiB-class
+/// cards stay conservative at 33% (`1 / 3`), rounded to 64 KiB.
 fn auto_category_target(asked: u64, process_budget: u64, physical: u64) -> u64 {
+    const STREAM_BOOST_MIN: u64 = (5 << 30) + (512 << 20);
     if asked != 0 {
         return asked;
     }
     if physical == 0 || physical >= (10 << 30) {
         return 0;
     }
-    (process_budget.min(physical) / 3) & !0xFFFF
+    let effective = process_budget.min(physical);
+    let scaled = if effective >= STREAM_BOOST_MIN {
+        (effective / 25).saturating_mul(11)
+    } else {
+        effective / 3
+    };
+    scaled & !0xFFFF
 }
 
 /// The target the launch asked for (`larp run --stream-budget`) lowers
@@ -1698,8 +1706,10 @@ mod tests {
         const MIB: u64 = 1 << 20;
         assert_eq!(auto_category_target(2000 * MIB, 8 << 30, 8 << 30), 2000 * MIB);
         assert_eq!(auto_category_target(2000 * MIB, 16 << 30, 16 << 30), 2000 * MIB);
-        assert_eq!(auto_category_target(0, 8 << 30, 8 << 30), ((8 << 30) / 3) & !0xFFFF);
-        assert_eq!(auto_category_target(0, 6 << 30, 8 << 30), 2 << 30);
+        assert_eq!(auto_category_target(0, 8 << 30, 8 << 30), (((8 << 30) / 25) * 11) & !0xFFFF);
+        assert_eq!(auto_category_target(0, 6 << 30, 6 << 30), (((6 << 30) / 25) * 11) & !0xFFFF);
+        assert_eq!(auto_category_target(0, 6 << 30, 8 << 30), (((6 << 30) / 25) * 11) & !0xFFFF);
+        assert_eq!(auto_category_target(0, 4 << 30, 4 << 30), ((4 << 30) / 3) & !0xFFFF);
         assert_eq!(auto_category_target(0, 8 << 30, 16 << 30), 0);
         assert_eq!(auto_category_target(0, 4 << 30, 16 << 30), 0);
         assert_eq!(auto_category_target(0, 10 << 30, 10 << 30), 0);

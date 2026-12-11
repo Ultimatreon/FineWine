@@ -4,7 +4,10 @@ use serde::Serialize;
 #[serde(rename_all = "camelCase")]
 pub struct Hardware {
     pub gpu: Option<String>,
+    vendor_id: Option<u32>,
     vram_bytes: Option<usize>,
+    dedicated_vram_bytes: Option<usize>,
+    is_uma: bool,
     logical_cores: usize,
     os: String,
 }
@@ -65,13 +68,28 @@ pub fn detect() -> Hardware {
     } else {
         "Windows".into()
     };
+    let is_uma = adapter.as_ref().is_some_and(|desc| {
+        desc.DedicatedVideoMemory <= (2 << 30) && desc.SharedSystemMemory >= (4 << 30)
+    });
+    let dedicated_vram_bytes = adapter.as_ref().map(|desc| desc.DedicatedVideoMemory);
+    let vram_bytes = adapter.as_ref().map(|desc| {
+        if is_uma {
+            desc.DedicatedVideoMemory
+                .saturating_add(desc.SharedSystemMemory / 2)
+        } else {
+            desc.DedicatedVideoMemory
+        }
+    });
     Hardware {
         gpu: adapter.as_ref().map(|desc| {
             String::from_utf16_lossy(&desc.Description)
                 .trim_end_matches('\0')
                 .to_owned()
         }),
-        vram_bytes: adapter.map(|desc| desc.DedicatedVideoMemory),
+        vendor_id: adapter.as_ref().map(|desc| desc.VendorId),
+        vram_bytes,
+        dedicated_vram_bytes,
+        is_uma,
         logical_cores: std::thread::available_parallelism().map_or(1, usize::from),
         os,
     }
@@ -81,7 +99,10 @@ pub fn detect() -> Hardware {
 pub fn detect() -> Hardware {
     Hardware {
         gpu: None,
+        vendor_id: None,
         vram_bytes: None,
+        dedicated_vram_bytes: None,
+        is_uma: false,
         logical_cores: std::thread::available_parallelism().map_or(1, usize::from),
         os: std::env::consts::OS.to_owned(),
     }

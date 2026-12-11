@@ -267,6 +267,15 @@ pub(crate) fn card_hash_bytes(size: u64) -> u64 {
     (size / PIECE as u64 + 2) * 16
 }
 
+fn uma_skip_mirror(host: &crate::host::Host) -> bool {
+    static FORCE_MIRROR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let force = *FORCE_MIRROR.get_or_init(|| {
+        std::env::var("LARP_UMA_MIRROR")
+            .is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"))
+    });
+    !force && host.is_cache_coherent_uma()
+}
+
 /// A buffer of `size` bytes in the card's memory for a title buffer's
 /// copy, if the copy is to be there: the size is at least [`CARD_LEAST`]
 /// and below 1 GiB (the compare counts in 32 bits), and the
@@ -277,7 +286,7 @@ fn card_for(size: u64, spilled: &mut bool) -> Option<ID3D12Resource> {
         return None;
     }
     let host = host()?;
-    if !host.card_ready() {
+    if uma_skip_mirror(host) || !host.card_ready() {
         return None;
     }
     // Only while the card has room by the layer's budget
@@ -383,6 +392,9 @@ pub(crate) fn race(kind: usize, what: impl FnOnce() -> String) {
 /// window, if it is to be there ([`WINDOW_MAPPED_MOST`]).
 fn window_mapped_for(size: u64, spilled: &mut bool) -> Option<(ID3D12Resource, *mut u8)> {
     let host = host()?;
+    if uma_skip_mirror(host) {
+        return None;
+    }
     let room = crate::cardmem::may_place(size);
     if !room || MAPPED[0].fetch_add(size, Ordering::Relaxed) + size > WINDOW_MAPPED_MOST {
         if room {

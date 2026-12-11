@@ -688,6 +688,8 @@ fn start() {
     let n = threads();
     for i in 0..n {
         let worker = move || {
+            crate::host::disable_thread_power_throttling();
+            larp_core::cpusets::prefer_performance_cores();
             TRANSLATOR.set(true);
             SHARD.set(i.min(MOST_THREADS - 1));
             loop {

@@ -26,6 +26,7 @@ pub const PARAMETER: u32 = 6;
 /// Description types (`ffx_api.h`, `ffx_api_dx12.h`, `ffx_upscale.h`,
 /// `ffx_framegeneration.h`).
 pub const QUERY_GET_VERSIONS: u64 = 4;
+pub const OVERRIDE_VERSION: u64 = 5;
 pub const QUERY_GET_PROVIDER_VERSION: u64 = 6;
 pub const CREATE_BACKEND_DX12: u64 = 0x0000_0002;
 pub const CREATE_UPSCALE: u64 = 0x0001_0000;
@@ -211,6 +212,19 @@ struct GetVersions {
     names: *mut *const u8,
 }
 
+/// `ffxOverrideVersion`: chained to `ffxCreateContextDesc*` to select a
+/// specific offered provider version (e.g. falling back from FSR 4 to FSR 3.1).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct OverrideVersion {
+    pub header: Header,
+    pub version_id: u64,
+}
+
+const _: () = {
+    assert!(std::mem::size_of::<OverrideVersion>() == 24);
+};
+
 /// `ffxQueryGetProviderVersion`.
 #[repr(C)]
 pub struct ProviderVersion {
@@ -261,6 +275,73 @@ fn export(module: usize, name: &std::ffi::CStr) -> Result<usize, String> {
         Some(f) => Ok(f as usize),
         None => Err(format!("the FidelityFX loader has no {}", name.to_string_lossy())),
     }
+}
+
+fn requested_version_filter() -> Option<String> {
+    std::env::var("LARP_FSR_VERSION")
+        .ok()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "auto")
+}
+
+fn prioritize_versions(mut offered: Vec<(u64, String)>, filter: Option<&str>) -> Vec<(u64, String)> {
+    if let Some(needle) = filter {
+        let (mut preferred, mut rest): (Vec<_>, Vec<_>) = offered
+            .into_iter()
+            .partition(|(_, name)| name.to_ascii_lowercase().contains(needle));
+        preferred.append(&mut rest);
+        offered = preferred;
+    }
+    offered
+}
+
+/// Calls `ffxCreateContext` with automatic version fallback (for example from
+/// FSR 4 to FSR 3.1.x on RDNA 3.5 / older GPUs) or an explicit `LARP_FSR_VERSION`
+/// preference. `tail` must be the current end of the `head` descriptor chain.
+pub fn create_with_version_fallback(create_desc_type: u64, head: &mut Header, tail: &mut Header) -> Result<Context, u32> {
+    let Some(api) = api() else { return Err(ERROR) };
+    let filter = requested_version_filter();
+    let mut last_err = ERROR;
+
+    if filter.is_none() {
+        let mut handle: Context = std::ptr::null_mut();
+        // SAFETY: `head` points to a valid `ffxCreateContextDesc*` chain for this call.
+        let result = unsafe { (api.create)(&mut handle, head, std::ptr::null()) };
+        if result == OK && !handle.is_null() {
+            return Ok(handle);
+        }
+        last_err = result;
+        tracing::warn!(result, kind = create_desc_type, "FSR: default provider failed; trying offered fallback versions");
+    }
+
+    let offered = prioritize_versions(versions(create_desc_type), filter.as_deref());
+    for (version_id, name) in offered {
+        let mut ov = OverrideVersion {
+            header: Header::new(OVERRIDE_VERSION),
+            version_id,
+        };
+        tail.next = &raw mut ov.header;
+        let mut handle: Context = std::ptr::null_mut();
+        // SAFETY: `ov` lives through the synchronous `ffxCreateContext` call and `tail.next` is cleared right after.
+        let result = unsafe { (api.create)(&mut handle, head, std::ptr::null()) };
+        tail.next = std::ptr::null_mut();
+        if result == OK && !handle.is_null() {
+            tracing::info!(version_id, provider = %name, kind = create_desc_type, "FSR: selected fallback/requested provider");
+            return Ok(handle);
+        }
+        last_err = result;
+    }
+
+    if filter.is_some() {
+        let mut handle: Context = std::ptr::null_mut();
+        let result = unsafe { (api.create)(&mut handle, head, std::ptr::null()) };
+        if result == OK && !handle.is_null() {
+            return Ok(handle);
+        }
+        last_err = result;
+    }
+
+    Err(if last_err == OK { ERROR } else { last_err })
 }
 
 /// The versions the runtime offers on the host device for an effect,
@@ -364,4 +445,17 @@ fn load() -> Result<String, String> {
     let upscaler = names(CREATE_UPSCALE);
     let framegeneration = names(CREATE_FRAMEGENERATION);
     Ok(format!("FidelityFX loader {path}; upscaler versions {upscaler}; frame generation versions {framegeneration}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::prioritize_versions;
+
+    #[test]
+    fn filter_versions_prioritizes_requested_provider() {
+        let input = vec![(2, "FSR 4.0.2".to_owned()), (1, "FSR 3.1.4".to_owned())];
+        let ordered = prioritize_versions(input, Some("3.1"));
+        assert_eq!(ordered[0].0, 1);
+        assert_eq!(ordered[1].0, 2);
+    }
 }

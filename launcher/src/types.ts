@@ -19,8 +19,25 @@ export type SprintMode = 'click' | 'hold' | 'tap' | 'holda'
 export type PromptStyle = 'auto' | 'keys' | 'xbox' | 'playstation'
 export type AutoCenterMode = 'auto' | 'off' | 'on'
 export type LogFilter = 'all' | 'game' | 'shaders'
-export type PresetId = 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk' | 'ink'
-export type BackendPresetId = 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk'
+export type PresetId =
+  | 'leonida'
+  | 'vice-keys'
+  | 'everglades'
+  | 'ember'
+  | 'obsidian'
+  | 'paper'
+  | 'zinc'
+  | 'chalk'
+  | 'ink'
+export type BackendPresetId =
+  | 'leonida'
+  | 'vice-keys'
+  | 'everglades'
+  | 'ember'
+  | 'obsidian'
+  | 'paper'
+  | 'zinc'
+  | 'chalk'
 
 export interface Paths {
   gameDir: string
@@ -54,6 +71,14 @@ export interface LaunchOptions {
   allowTearing: boolean
   vsync: boolean
   asyncCompute: boolean
+  hostVrs: string
+  maxAniso: string
+  hostFloat: boolean
+  queuePriority: string
+  maxFrameLatency: string
+  fsrFgAsync: boolean
+  amdMode: string
+  apuMode: string
   weatherFix: boolean
   dsTriggers: boolean
   dsTriggerStrength: string
@@ -74,6 +99,7 @@ export interface Config {
   launch: LaunchOptions
   theme: Theme
   language: Language
+  updaterRepo?: string
 }
 
 export interface Definition {
@@ -117,7 +143,10 @@ export interface UpdateProgress {
 
 export interface Hardware {
   gpu: string | null
+  vendorId: number | null
   vramBytes: number | null
+  dedicatedVramBytes: number | null
+  isUma: boolean
   logicalCores: number
   os: string
 }

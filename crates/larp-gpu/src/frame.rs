@@ -77,21 +77,55 @@ static FRAME: AtomicU64 = AtomicU64::new(0);
 /// `SetFrameIntervalX` during that commit window eliminates the 1-change lag.
 static LIVE_OVERRIDE_US: AtomicU64 = AtomicU64::new(0);
 static LIVE_OVERRIDE_UNTIL: AtomicU64 = AtomicU64::new(0);
+/// Persistent host frame-rate override: `0` = follow title `SetFrameIntervalX`,
+/// `u64::MAX` = uncapped (no frame wait sleep), otherwise target interval in us.
+static HOST_OVERRIDE_US: AtomicU64 = AtomicU64::new(0);
+
+/// Sets a persistent host frame-rate override (`None` restores title control,
+/// `Some(0)` uncaps frame waits, `Some(fps)` paces at `fps`).
+pub fn set_host_fps_override(fps: Option<u32>) {
+    let encoded = match fps {
+        None => 0,
+        Some(0) => u64::MAX,
+        Some(fps) => (1_000_000u64 + u64::from(fps) / 2) / u64::from(fps),
+    };
+    HOST_OVERRIDE_US.store(encoded, Ordering::Release);
+    match encoded {
+        0 => {}
+        u64::MAX => {
+            tracing::info!("frame interval: uncapped (host override)");
+            set_clock_interval(Duration::ZERO);
+        }
+        us => {
+            let interval = Duration::from_micros(us);
+            tracing::info!(?interval, "frame interval: applied persistent host fps cap");
+            set_clock_interval(interval);
+        }
+    }
+}
 
 /// Applies a live `frame_rate` cap from the layer's F10 settings menu immediately
 /// and shields the clock against the title's stale `SetFrameIntervalX` calls
 /// emitted during the same settings commit (#219).
 pub fn apply_live_fps(fps: Option<u32>) {
-    let Some(fps) = fps.filter(|&f| f > 0) else {
+    let Some(fps) = fps else {
         LIVE_OVERRIDE_US.store(0, Ordering::Relaxed);
         LIVE_OVERRIDE_UNTIL.store(0, Ordering::Relaxed);
         return;
     };
-    let us = (1_000_000u64 + u64::from(fps) / 2) / u64::from(fps);
+    let us = if fps == 0 {
+        u64::MAX
+    } else {
+        (1_000_000u64 + u64::from(fps) / 2) / u64::from(fps)
+    };
     let until = FRAME.load(Ordering::Relaxed).saturating_add(4);
     LIVE_OVERRIDE_US.store(us, Ordering::Relaxed);
     LIVE_OVERRIDE_UNTIL.store(until, Ordering::Release);
-    let interval = Duration::from_micros(us);
+    let interval = if us == u64::MAX {
+        Duration::ZERO
+    } else {
+        Duration::from_micros(us)
+    };
     tracing::info!(fps, ?interval, "frame interval: applied live frame_rate setting");
     set_clock_interval(interval);
 }
@@ -113,14 +147,22 @@ fn set_clock_interval(interval: Duration) {
 fn effective_interval_us(asked_us: u32) -> Duration {
     let override_us = LIVE_OVERRIDE_US.load(Ordering::Relaxed);
     if override_us != 0 && FRAME.load(Ordering::Relaxed) <= LIVE_OVERRIDE_UNTIL.load(Ordering::Acquire) {
-        return Duration::from_micros(override_us);
+        return if override_us == u64::MAX {
+            Duration::ZERO
+        } else {
+            Duration::from_micros(override_us)
+        };
     }
     if override_us != 0 {
         LIVE_OVERRIDE_US.store(0, Ordering::Relaxed);
     }
-    match asked_us {
-        0 => SIXTIETH,
-        us => Duration::from_micros(u64::from(us)),
+    match HOST_OVERRIDE_US.load(Ordering::Acquire) {
+        0 => match asked_us {
+            0 => SIXTIETH,
+            us => Duration::from_micros(u64::from(us)),
+        },
+        u64::MAX => Duration::ZERO,
+        us => Duration::from_micros(us),
     }
 }
 
@@ -142,11 +184,6 @@ pub(crate) extern "system" fn set_interval(
     tracing::info!(?interval, asked_us = length, "frame interval: asked by the title");
     set_clock_interval(interval);
     S_OK
-}
-
-/// The clock's interval now (a sixtieth before the title set one).
-fn clock_interval() -> Duration {
-    clock().as_ref().map_or(SIXTIETH, |c| c.interval)
 }
 
 /// Device method: events are scheduled at every tick.
@@ -175,14 +212,18 @@ fn last(kind: u32) -> &'static AtomicU64 {
 
 /// The next tick after now and after the last one a wait for `kind` ended
 /// on (an event happens once per tick: a wait woken a little early must not
-/// let the next one end on the same tick), and how long until it.
-fn next_tick(kind: u32) -> (u64, Duration) {
+/// let the next one end on the same tick), how long until it, and the active interval.
+fn next_tick(kind: u32) -> (u64, Duration, Duration) {
     let mut clock = clock();
     let c = clock.get_or_insert_with(|| Clock {
         start: Instant::now(),
         interval: SIXTIETH,
         first: 0,
     });
+    if c.interval.is_zero() {
+        let tick = last(kind).load(Ordering::Relaxed) + 1;
+        return (tick, Duration::ZERO, Duration::ZERO);
+    }
     let elapsed = c.start.elapsed().as_nanos();
     let interval = c.interval.as_nanos().max(1);
     let tick =
@@ -191,6 +232,7 @@ fn next_tick(kind: u32) -> (u64, Duration) {
     (
         tick,
         Duration::from_nanos(at.saturating_sub(elapsed) as u64),
+        c.interval,
     )
 }
 
@@ -209,10 +251,47 @@ pub(crate) extern "system" fn wait(
     larp_tracy::title_thread_name("title: waits for frame events");
     let _zones = crate::submitzones::enter(crate::submitzones::Place::FrameWait);
     let origin = kind == ORIGIN;
-    let (mut tick, mut wait) = next_tick(kind);
+    if HOST_OVERRIDE_US.load(Ordering::Acquire) == u64::MAX {
+        let _timed = crate::framewaits::call(if timeout_ms == 0 {
+            crate::framewaits::Call::EventPoll
+        } else {
+            crate::framewaits::Call::EventWait
+        });
+        #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
+        let tick = last(kind).fetch_add(1, Ordering::Relaxed) + 1;
+        #[cfg(feature = "diagnostics")]
+        {
+            use crate::copystat::{C, add};
+            add(C::PaceWaits, 1);
+        }
+        if origin {
+            let frame = FRAME.fetch_add(1, Ordering::Relaxed) + 1;
+            larp_tracy::frame_mark_named!("title frame (origin event)");
+            crate::host::tick();
+            crate::stall::start();
+            crate::reflex::submit_begin();
+            if !token.is_null() {
+                // SAFETY: checked non-null; the title passes its token.
+                unsafe { token.write(frame) };
+            }
+        }
+        #[cfg(feature = "diagnostics")]
+        tracing::trace!(
+            kind,
+            timeout_ms,
+            flags,
+            hr = S_OK,
+            tick,
+            wait_us = 0u64,
+            frame = current(),
+            "frame wait: uncapped"
+        );
+        return S_OK;
+    }
+    let (mut tick, mut wait, active_interval) = next_tick(kind);
     let limit = Duration::from_millis(u64::from(timeout_ms));
     // A poll: its time is up before the clock's next tick can come.
-    let _timed = crate::framewaits::call(if limit < clock_interval() {
+    let _timed = crate::framewaits::call(if limit < active_interval {
         crate::framewaits::Call::EventPoll
     } else {
         crate::framewaits::Call::EventWait
@@ -290,6 +369,8 @@ pub(crate) extern "system" fn statistics(
 mod tests {
     use super::*;
 
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn sleep_spin_split_keeps_zero_overhead_and_caps_spin_tail_at_1500us() {
         assert_eq!(sleep_spin_split(Duration::ZERO), (Duration::ZERO, Duration::ZERO));
@@ -319,6 +400,8 @@ mod tests {
 
     #[test]
     fn live_fps_override_absorbs_stale_title_set_interval_during_commit() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_host_fps_override(None);
         let saved_frame = FRAME.load(Ordering::Relaxed);
         FRAME.store(100, Ordering::Relaxed);
 
@@ -334,5 +417,18 @@ mod tests {
 
         apply_live_fps(None);
         FRAME.store(saved_frame, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn host_fps_override_supports_high_refresh_and_uncapped() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        apply_live_fps(None);
+        set_host_fps_override(Some(75));
+        assert_eq!(effective_interval_us(16_667), Duration::from_micros(13_333));
+        set_host_fps_override(Some(0));
+        assert_eq!(effective_interval_us(16_667), Duration::ZERO);
+        set_host_fps_override(None);
+        assert_eq!(effective_interval_us(0), SIXTIETH);
+        assert_eq!(effective_interval_us(16_667), Duration::from_micros(16_667));
     }
 }
