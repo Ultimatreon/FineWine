@@ -991,7 +991,7 @@ function renderHostVrsSelectHtml(id: string): string {
 
 function renderFrameRateSelectHtml(id: string): string {
   const def = definitions.get('frame_rate')
-  const choices = def?.choices ?? ['20', '30', '40', '60', '70', '75', '90', '120', 'uncapped']
+  const choices = def?.choices ?? ['20', '30', '40', '60', '70', '75', '90', '120', '144', '165', '200', '240', 'uncapped']
   const current = settingValue('frame_rate')
   const opts: [string, string][] = [
     ['default', 'Auto'],
@@ -1322,7 +1322,7 @@ function renderQuickGraphicsInner(): string {
       )}
       ${row(
         'FPS cap',
-        'Frame target up to 120 or Uncapped.',
+        'Frame target up to 240 or Uncapped.',
         renderFrameRateSelectHtml('quick-frame-rate'),
       )}
       ${row(

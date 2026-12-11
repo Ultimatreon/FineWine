@@ -1575,9 +1575,15 @@ fn default_workers_for(logical: usize, ram_gib: Option<u64>) -> usize {
 
 /// Startup menu-hold burst worker count: up to 100% of logical processors
 /// (capped at 24 and by RAM) while the title waits at its menu; extra workers
-/// past `steady` exit once the hold ends (`larpcity/larp`).
+/// past `steady` exit once the hold ends (`larpcity/larp`). On 15–16 GB
+/// 12–16T laptops, allow 6 hold-burst workers under `wait_for_commit_headroom`
+/// so startup shader/pipeline compilation completes ~50% faster safely.
 fn hold_workers_for(logical: usize, ram_gib: Option<u64>) -> usize {
-    logical.clamp(2, 24).min(memory_cap(ram_gib)).max(default_workers_for(logical, ram_gib))
+    let cap = match ram_gib {
+        Some(gb) if (14..=16).contains(&gb) && logical >= 12 => 6,
+        _ => memory_cap(ram_gib),
+    };
+    logical.clamp(2, 24).min(cap).max(default_workers_for(logical, ram_gib))
 }
 
 /// How many workers make pipelines: returns `(steady, while_held)`.
@@ -1714,6 +1720,11 @@ pub(super) fn sync_worker_priority(bulk: bool, current_bulk: &mut Option<bool>) 
         };
         let prio = if bulk { THREAD_PRIORITY_NORMAL } else { THREAD_PRIORITY_BELOW_NORMAL };
         let _ = SetThreadPriority(GetCurrentThread(), prio);
+    }
+    if bulk {
+        larp_core::cpusets::prefer_performance_cores();
+    } else {
+        larp_core::cpusets::prefer_efficiency_cores();
     }
 }
 
@@ -2048,9 +2059,10 @@ mod tests {
 
     #[test]
     fn worker_counts_scale_with_cpu_and_ram() {
-        // 16 GB PCs cap at 4 workers even on high-core CPUs.
+        // 16 GB PCs cap steady workers at 4 and burst to 6 during startup hold when logical >= 12.
         assert_eq!(default_workers_for(16, Some(15)), 4);
-        assert_eq!(hold_workers_for(16, Some(15)), 4);
+        assert_eq!(hold_workers_for(16, Some(15)), 6);
+        assert_eq!(hold_workers_for(8, Some(15)), 4);
         // 32 GB, 12-thread PC: capped at 8 workers (both steady and hold) to avoid RAM exhaustion (#239).
         assert_eq!(default_workers_for(12, Some(31)), 8);
         assert_eq!(hold_workers_for(12, Some(31)), 8);

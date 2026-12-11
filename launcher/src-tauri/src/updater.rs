@@ -16,7 +16,7 @@ use zip::ZipArchive;
 
 use crate::{config::Config, process};
 
-pub const REPO: &str = "Ultimatreon/finewine-leonida";
+pub const REPO: &str = "Ultimatreon/FineWine";
 
 /// Resolves the GitHub `owner/repo` slug used by the self-updater.
 /// Priority: launcher config `updaterRepo` -> runtime `FINEWINE_UPDATE_REPO` ->
@@ -87,6 +87,7 @@ impl Source {
 }
 pub const ASSET_NAME: &str = "vodka-win64.zip";
 pub const ASSET_NAMES: &[&str] = &[
+    "FineWine-win64.zip",
     "finewine-leonida-win64.zip",
     "finewine-win64.zip",
     "vodka-win64.zip",
