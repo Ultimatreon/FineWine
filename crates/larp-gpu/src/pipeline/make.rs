@@ -1976,7 +1976,9 @@ fn workers() -> bool {
                         };
                         let began = Instant::now();
                         BUSY.fetch_add(1, Ordering::Relaxed);
-                        p.make();
+                        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| p.make())).is_err() {
+                            tracing::error!(pipeline = p.key(), "host pipeline worker panicked; skipping pipeline safely");
+                        }
                         BUSY.fetch_sub(1, Ordering::Relaxed);
                         let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
                         WORKER_NS[0].fetch_add(ns(began - asked), Ordering::Relaxed);

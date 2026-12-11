@@ -187,7 +187,7 @@ impl Shader {
             || {
                 let spill_cell = (self.stage == "compute").then_some(&self.builder_spilled);
                 let zone = larp_tracy::zone!("shader translation", "{} {}", self.stage, self.hash);
-                let mut done = translate(&self.container, false, spill_cell);
+                let mut done = translate_catch_unwind(&self.container, false, spill_cell, self.stage, &self.hash);
                 drop(zone);
                 // A program that does not translate, with a replacement whose interface is made
                 // from the console layout (`shader_replace::without_translation`).
@@ -337,7 +337,7 @@ impl Shader {
             }
             let spill_cell = (self.stage == "compute").then_some(&self.builder_spilled);
             let zone = larp_tracy::zone!("shader translation (unreplaced fallback)", "{} {}", self.stage, self.hash);
-            let done = translate(&self.container, false, spill_cell);
+            let done = translate_catch_unwind(&self.container, false, spill_cell, self.stage, &self.hash);
             drop(zone);
             match done {
                 Ok(t) => Some(t),
@@ -386,7 +386,7 @@ impl Shader {
                     return None;
                 }
                 let zone = larp_tracy::zone!("shader translation (quad mask variant)", "{}", self.hash);
-                let done = translate(&self.container, true, None);
+                let done = translate_catch_unwind(&self.container, true, None, self.stage, &self.hash);
                 drop(zone);
                 match done {
                     Ok(t) => {
@@ -515,6 +515,22 @@ fn untranslated(
     let native = programs.iter().find(|p| matches!(p.stage, HwStage::Vs | HwStage::Ps | HwStage::Ms | HwStage::Cs))?;
     let host = crate::shader_replace::without_translation(hash, stage, native)?;
     Some(native_half(host, programs))
+}
+
+fn translate_catch_unwind(
+    container: &[u8],
+    quad_masked: bool,
+    builder_spilled: Option<&OnceLock<bool>>,
+    stage: &str,
+    hash: &str,
+) -> Result<Translated, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        translate(container, quad_masked, builder_spilled)
+    }))
+    .unwrap_or_else(|_| {
+        tracing::error!(stage, hash, "shader translator panicked; skipping shader safely");
+        Err("shader translator panicked".to_owned())
+    })
 }
 
 /// The translation of `container`, or with `quad_masked` its quad mask variant

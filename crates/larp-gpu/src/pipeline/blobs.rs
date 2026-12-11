@@ -620,6 +620,32 @@ pub(crate) static PASSED_OVER: AtomicU64 = AtomicU64::new(0);
 /// pipeline of the same name meanwhile is given this one.
 static QUEUED: Mutex<Option<HashMap<String, Arc<[u8]>>>> = Mutex::new(None);
 
+/// Serializes PSO retry attempts after transient `E_OUTOFMEMORY` driver
+/// allocations so concurrent pipeline workers drain memory before retrying.
+static OOM_RETRY_GATE: Mutex<()> = Mutex::new(());
+
+fn create_pso_with_oom_retry<T>(
+    mut create: impl FnMut() -> windows::core::Result<T>,
+) -> windows::core::Result<T> {
+    const BACKOFFS_MS: [u64; 2] = [75, 200];
+    let mut err = match create() {
+        Ok(pso) => return Ok(pso),
+        Err(e) => e,
+    };
+    for &wait_ms in &BACKOFFS_MS {
+        if err.code().0 != crate::object::E_OUTOFMEMORY {
+            return Err(err);
+        }
+        let _gate = OOM_RETRY_GATE.lock().unwrap_or_else(|e| e.into_inner());
+        std::thread::sleep(Duration::from_millis(wait_ms));
+        match create() {
+            Ok(pso) => return Ok(pso),
+            Err(next) => err = next,
+        }
+    }
+    Err(err)
+}
+
 /// The pipeline named `name`, of `kind`: by `create` with its cached blob
 /// if there is one, else (or if the host refuses it) by `create(None)`,
 /// its blob then queued for the writer. Returned once made; queuing waits
@@ -693,7 +719,7 @@ pub(crate) fn pipeline(
     let created = Instant::now();
     let pso = {
         let _call = call("make", name);
-        create(None)?
+        create_pso_with_oom_retry(|| create(None))?
     };
     COUNTS.without[kind].add(created.elapsed());
     MADE.fetch_add(1, Relaxed);
@@ -1387,5 +1413,28 @@ mod tests {
         assert!(stopped, "the writer stops once its senders are gone");
         assert_eq!(gate.queued(), 0);
         assert!(peak.load(Relaxed) <= 8 * 1024, "never more queued than the cap");
+    }
+
+    #[test]
+    fn oom_retry_recovers_after_transient_out_of_memory_and_skips_other_errors() {
+        let mut attempts = 0usize;
+        let ok = create_pso_with_oom_retry(|| {
+            attempts += 1;
+            if attempts <= 2 {
+                Err(windows::core::Error::from(windows::core::HRESULT(crate::object::E_OUTOFMEMORY)))
+            } else {
+                Ok(42u32)
+            }
+        });
+        assert_eq!(ok.unwrap(), 42);
+        assert_eq!(attempts, 3);
+
+        let mut fatal_attempts = 0usize;
+        let err = create_pso_with_oom_retry(|| -> windows::core::Result<u32> {
+            fatal_attempts += 1;
+            Err(windows::core::Error::from(windows::core::HRESULT(crate::object::E_INVALIDARG)))
+        });
+        assert!(err.is_err());
+        assert_eq!(fatal_attempts, 1, "non-OOM errors fail immediately without retry");
     }
 }

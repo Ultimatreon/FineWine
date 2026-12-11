@@ -968,26 +968,32 @@ pub fn prepare_shaders(
     let prepare = |batch: &[Vec<u8>]| {
         let next = AtomicUsize::new(0);
         pool(threads.min(batch.len()), device.as_ref(), |device| {
+            larp_core::cpusets::prefer_performance_cores();
             while let Some(bytes) = batch.get(next.fetch_add(1, Ordering::Relaxed)) {
-                match larp_hle::modules::d3d12x::warm_container(bytes) {
-                    Ok(shader) => {
-                        ok_count.fetch_add(1, Ordering::Relaxed);
-                        if let Some((h, stub_ps)) = device {
-                            let made = match shader.stage {
-                                HwStage::Vs => h.pipeline(&shader, stub_ps).map(drop),
-                                HwStage::Cs => h.compute_pipeline(&shader).map(drop),
-                                HwStage::Ms => h.mesh_pipeline(&shader, stub_ps).map(drop),
-                                _ => host::stub_vs(&shader)
-                                    .and_then(|vs| h.pipeline(&vs, &shader).map(drop)),
-                            };
-                            if made.is_ok() {
-                                pipe_count.fetch_add(1, Ordering::Relaxed);
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    match larp_hle::modules::d3d12x::warm_container(bytes) {
+                        Ok(shader) => {
+                            ok_count.fetch_add(1, Ordering::Relaxed);
+                            if let Some((h, stub_ps)) = device {
+                                let made = match shader.stage {
+                                    HwStage::Vs => h.pipeline(&shader, stub_ps).map(drop),
+                                    HwStage::Cs => h.compute_pipeline(&shader).map(drop),
+                                    HwStage::Ms => h.mesh_pipeline(&shader, stub_ps).map(drop),
+                                    _ => host::stub_vs(&shader)
+                                        .and_then(|vs| h.pipeline(&vs, &shader).map(drop)),
+                                };
+                                if made.is_ok() {
+                                    pipe_count.fetch_add(1, Ordering::Relaxed);
+                                }
                             }
                         }
+                        Err(_) => {
+                            skip_count.fetch_add(1, Ordering::Relaxed);
+                        }
                     }
-                    Err(_) => {
-                        skip_count.fetch_add(1, Ordering::Relaxed);
-                    }
+                }));
+                if res.is_err() {
+                    skip_count.fetch_add(1, Ordering::Relaxed);
                 }
                 let d = done.fetch_add(1, Ordering::Relaxed) + 1;
                 if d.is_multiple_of(64) || d == total {
