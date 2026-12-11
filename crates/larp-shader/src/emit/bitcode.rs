@@ -545,21 +545,10 @@ impl Module {
         }
     }
 
-    /// Instructions whose f32 binary ops must stay strictly IEEE-exact (no
-    /// LLVM `fast` flags and no `FMad` contraction):
-    /// - The full backward dataflow cone of every `storeOutput` /
-    ///   `storeVertexOutput` targeting `self.strict_outputs` (`SV_Position`,
-    ///   `SV_Depth*`, `SV_ClipDistance`, `SV_CullDistance`), including through
-    ///   LDS loads/stores.
-    /// - The full backward dataflow cone of `dx.op.isSpecialFloat.*` and
-    ///   `fcmp ord` / `uno` so `nnan`/`ninf` never eliminates NaN/Inf checks
-    ///   in iterative simulations (`ShallowWaterSim`, `PS_InteractionFoam`).
-    /// - Float `fdiv` (`v_rcp_f32`) and float binary ops directly consuming a
-    ///   potentially non-finite operand (`fdiv`, `log2`, `rsqrt`, `exp2`) so
-    ///   expected `±Inf` values (e.g. `log2(0.0) * 0.25 -> exp2(-Inf) = 0.0`
-    ///   in `PS_FoamIntensity`, or `1.0 / 0.0` in `ShallowWaterSim`) are never
-    ///   poisoned by LLVM `ninf`/`nnan`.
-    pub(super) fn strict_fp_insts(&self) -> Vec<bool> {
+    /// Backward dataflow cones of strict shader outputs (`SV_Position`,
+    /// `SV_Depth*`, `SV_ClipDistance`, `SV_CullDistance`), `fcmp ord/uno`, and
+    /// `dx.op.isSpecialFloat.*`.
+    pub(super) fn strict_cone_insts(&self) -> Vec<bool> {
         let mut strict = vec![false; self.insts.len()];
         let mut work: Vec<u32> = Vec::new();
         let mark = |v: V, strict: &mut [bool], work: &mut Vec<u32>| {
@@ -576,18 +565,6 @@ impl Module {
                 let inst = &self.insts[i as usize];
                 match &inst.op {
                     Op::Store(..) => has_stores = true,
-                    Op::Bin(Bin::SDiv, _, _)
-                        if matches!(self.types[inst.ty.0 as usize], TypeDef::Float) =>
-                    {
-                        strict[i as usize] = true;
-                    }
-                    Op::Bin(Bin::Add | Bin::Sub | Bin::Mul, a, b)
-                        if matches!(self.types[inst.ty.0 as usize], TypeDef::Float)
-                            && (self.may_be_non_finite(*a, 2)
-                                || self.may_be_non_finite(*b, 2)) =>
-                    {
-                        strict[i as usize] = true;
-                    }
                     Op::Cmp(p, a, b) if matches!(*p, pred::ORD | pred::UNO) => {
                         mark(*a, &mut strict, &mut work);
                         mark(*b, &mut strict, &mut work);
@@ -630,6 +607,39 @@ impl Module {
             for_each_operand(&self.insts[i as usize].op, |v| {
                 mark(v, &mut strict, &mut work);
             });
+        }
+        strict
+    }
+
+    /// Instructions whose f32 binary ops must stay strictly IEEE-exact (no
+    /// LLVM `fast` flags and no `FMad` contraction):
+    /// - Everything in [`Module::strict_cone_insts`].
+    /// - Float `fdiv` (`v_rcp_f32`) and float binary ops directly consuming a
+    ///   potentially non-finite operand (`fdiv`, `log2`, `rsqrt`, `exp2`) so
+    ///   expected `±Inf` values (e.g. `log2(0.0) * 0.25 -> exp2(-Inf) = 0.0`
+    ///   in `PS_FoamIntensity`, or `1.0 / 0.0` in `ShallowWaterSim`) are never
+    ///   poisoned by LLVM `ninf`/`nnan`.
+    pub(super) fn strict_fp_insts(&self) -> Vec<bool> {
+        let mut strict = self.strict_cone_insts();
+        for blk in &self.blocks {
+            for &i in &blk.body {
+                let inst = &self.insts[i as usize];
+                match &inst.op {
+                    Op::Bin(Bin::SDiv, _, _)
+                        if matches!(self.types[inst.ty.0 as usize], TypeDef::Float) =>
+                    {
+                        strict[i as usize] = true;
+                    }
+                    Op::Bin(Bin::Add | Bin::Sub | Bin::Mul, a, b)
+                        if matches!(self.types[inst.ty.0 as usize], TypeDef::Float)
+                            && (self.may_be_non_finite(*a, 2)
+                                || self.may_be_non_finite(*b, 2)) =>
+                    {
+                        strict[i as usize] = true;
+                    }
+                    _ => {}
+                }
+            }
         }
         strict
     }

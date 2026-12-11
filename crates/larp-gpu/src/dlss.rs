@@ -71,9 +71,11 @@ pub const XESS: u32 = 3;
 const DEFAULT: u32 = u32::MAX;
 
 /// What is asked for: the upscaler, and the render size as a part of the
-/// output size (an `f32`'s bits).
+/// output size (an `f32`'s bits). `USER_SCALE` tracks the user's chosen
+/// ceiling separately from temporary DRS adjustments.
 static ASKED_UPSCALER: AtomicU32 = AtomicU32::new(DEFAULT);
 static ASKED_SCALE: AtomicU32 = AtomicU32::new(0x3F00_0000);
+static USER_SCALE: AtomicU32 = AtomicU32::new(0x3F00_0000);
 
 /// What the title is answered with: the scale's bits, the upscaler above
 /// them ([`UPSCALER_SHIFT`]); nothing until the title first asks.
@@ -180,7 +182,20 @@ pub fn missing(upscaler: u32, why: &str) {
 /// grid: [`render_size`]); from any thread, taken at the title's frame
 /// reset.
 pub fn ask_scale(scale: f64) {
-    ASKED_SCALE.store((scale as f32).to_bits(), Relaxed);
+    let bits = (scale as f32).to_bits();
+    USER_SCALE.store(bits, Relaxed);
+    ASKED_SCALE.store(bits, Relaxed);
+    crate::drs::note_user_scale(scale as f32);
+}
+
+/// The user's configured upscaler render scale ceiling before DRS steps.
+pub(crate) fn user_scale() -> f32 {
+    f32::from_bits(USER_SCALE.load(Relaxed))
+}
+
+/// Applies a DRS-governed render scale without clobbering `USER_SCALE`.
+pub(crate) fn set_drs_scale(scale: f32) {
+    ASKED_SCALE.store(scale.to_bits(), Relaxed);
 }
 
 /// The title's frame reset is hooked ([`resetting`] is called from it) and

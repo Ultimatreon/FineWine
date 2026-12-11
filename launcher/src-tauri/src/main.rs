@@ -242,16 +242,82 @@ async fn install_update(
 
 /// Community links the launcher may open. Only these fixed URLs are accepted.
 const COMMUNITY_LINKS: &[(&str, &str)] = &[
+    ("finewine-github", "https://github.com/Ultimatreon/FineWine"),
     ("fluxer", "https://fluxer.gg/KWtkSeP9"),
     ("kofi", "https://ko-fi.com/skuza"),
     ("larpcity-releases", "https://github.com/larpcity/larp/releases"),
     ("nvidia-driver", "https://www.nvidia.com/en-us/geforce/drivers/"),
 ];
 
-/// The folder `vodka.exe` runs from (its runtimes, the MFG ini), or the
-/// launcher's own folder when vodka.exe is not chosen yet.
+/// The folder `finewine.exe` runs from (its runtimes, the MFG ini), or the
+/// launcher's own folder when finewine.exe is not chosen yet.
 fn runtime_root(state: &Launcher, config: &Config) -> PathBuf {
     process::runtime_dir(&config.paths.larp_exe).unwrap_or_else(|_| state.base.clone())
+}
+
+fn run_pack_cli(config: &Config, args: &[&str]) -> Result<String> {
+    let paths = &config.paths;
+    ensure!(
+        !config::is_launcher_exe(&paths.larp_exe),
+        "FineWine Core points to finewine-launcher.exe instead of finewine.exe"
+    );
+    config::validate_path("larpExe", &paths.larp_exe)?;
+    config::validate_path("cacheDir", &paths.cache_dir)?;
+    let out = process::command(&paths.larp_exe)
+        .env("LARP_CACHE_DIR", &paths.cache_dir)
+        .arg("pack")
+        .args(args)
+        .output()
+        .context("Running FineWine shader pack tool")?;
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+    ensure!(
+        out.status.success(),
+        "{}",
+        if !stderr.is_empty() { stderr } else if !stdout.is_empty() { stdout } else { format!("exit code {:?}", out.status.code()) }
+    );
+    Ok(stdout)
+}
+
+#[tauri::command]
+async fn inspect_shader_pack(config: Config, pack: PathBuf) -> Reply<String> {
+    async_runtime::spawn_blocking(move || {
+        let p = pack.to_string_lossy().into_owned();
+        run_pack_cli(&config, &["info", &p])
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(reply)
+}
+
+#[tauri::command]
+async fn export_shader_pack(config: Config, out: PathBuf, include_pipelines: bool) -> Reply<String> {
+    async_runtime::spawn_blocking(move || {
+        let o = out.to_string_lossy().into_owned();
+        if include_pipelines {
+            run_pack_cli(&config, &["export", &o])
+        } else {
+            run_pack_cli(&config, &["export", "--shaders-only", &o])
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(reply)
+}
+
+#[tauri::command]
+async fn import_shader_pack(config: Config, pack: PathBuf, overwrite: bool) -> Reply<String> {
+    async_runtime::spawn_blocking(move || {
+        let p = pack.to_string_lossy().into_owned();
+        if overwrite {
+            run_pack_cli(&config, &["import", "--overwrite", &p])
+        } else {
+            run_pack_cli(&config, &["import", &p])
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(reply)
 }
 
 #[tauri::command]
@@ -320,9 +386,9 @@ fn open_logs(state: State<'_, Launcher>) -> Reply<()> {
 }
 
 /// The build's identity (`build.rs`), kept in the executable as
-/// `VODKA-BUILD-ID:<id>;` for scripts/build-release.ps1 to check.
+/// `FINEWINE-BUILD-ID:<id>;` for scripts/build-release.ps1 to check.
 #[used]
-static BUILD_ID: &str = concat!("VODKA-BUILD-ID:", env!("VODKA_BUILD_ID"), ";");
+static BUILD_ID: &str = concat!("FINEWINE-BUILD-ID:", env!("FINEWINE_BUILD_ID"), ";");
 
 fn main() {
     std::hint::black_box(BUILD_ID);
@@ -384,7 +450,10 @@ fn main() {
             pc_fix,
             find_saves,
             import_saves,
+            inspect_shader_pack,
+            export_shader_pack,
+            import_shader_pack,
         ])
         .run(tauri::generate_context!())
-        .expect("LARP Launcher failed to start");
+        .expect("FineWine Launcher failed to start");
 }

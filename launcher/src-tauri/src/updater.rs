@@ -587,8 +587,8 @@ fn self_replace_executable(current_exe: &Path, new_bytes: &[u8]) -> Result<()> {
 }
 
 /// Extract validated payload entries from `archive_file` into `install_dir`.
-/// Returns any new `vodka-launcher.exe` bytes separately so the caller can perform
-/// self-replacement only after every non-launcher file (including `vodka.exe`) succeeds.
+/// Returns any new `finewine-launcher.exe` bytes separately so the caller can perform
+/// self-replacement only after every non-launcher file (including `finewine.exe`) succeeds.
 fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u8>>, bool)> {
     let mut archive = ZipArchive::new(archive_file).context("Opening downloaded ZIP archive")?;
     let mut entries: Vec<(PathBuf, Vec<u8>)> = Vec::new();
@@ -634,7 +634,7 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
         "Downloaded release archive contained no FineWine files"
     );
 
-    // Replace vodka.exe first so if an external game process holds a lock we abort cleanly
+    // Replace finewine.exe first so if an external game process holds a lock we abort cleanly
     // before touching shader-replace/ or the launcher executable.
     entries.sort_by_key(|(rel, _)| {
         if rel == Path::new("vodka.exe") || rel == Path::new("finewine.exe") {

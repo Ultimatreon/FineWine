@@ -267,6 +267,8 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_FSR_FG_ASYNC",
     "LARP_AMD_MODE",
     "LARP_APU_MODE",
+    "LARP_DRS",
+    "LARP_DRS_FLOOR",
     "LARP_WEATHER_FIX",
     "LARP_DS_TRIGGERS",
     "LARP_DS_HAPTICS",
@@ -292,7 +294,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     let paths = &config.paths;
     ensure!(
         !config::is_launcher_exe(&paths.larp_exe),
-        "FineWine Core is set to vodka-launcher.exe (the launcher itself). Select vodka.exe in Settings -> Game & Paths."
+        "FineWine Core is set to finewine-launcher.exe (the launcher itself). Select finewine.exe in Settings -> Game & Paths."
     );
     let mut child = command(&paths.larp_exe);
     child.current_dir(root);
@@ -348,7 +350,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     };
     let Some(dir) = shader_replace else {
         anyhow::bail!(
-            "Missing 'shader-replace' folder next to vodka.exe ({}). Extract the full finewine-leonida-win64.zip archive (including the shader-replace folder) into one folder, not just the .exe files.",
+            "Missing 'shader-replace' folder next to finewine.exe ({}). Extract the full finewine-win64.zip archive (including the shader-replace folder) into one folder, not just the .exe files.",
             root.join("shader-replace").display()
         );
     };
@@ -526,6 +528,12 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             child.env("LARP_APU_MODE", "0");
         }
         _ => {}
+    }
+    if !launch.drs.is_empty() && launch.drs != "off" {
+        child.env("LARP_DRS", &launch.drs);
+        if !launch.drs_floor.is_empty() {
+            child.env("LARP_DRS_FLOOR", &launch.drs_floor);
+        }
     }
     if launch.weather_fix {
         child.env("LARP_WEATHER_FIX", "1");
@@ -836,7 +844,7 @@ impl Runner {
     fn execute(&self, mut command: Command, output: &mut Output, minimize_window: bool) -> Result<RunReport> {
         let mut active = self.active.lock().unwrap();
         ensure!(!active.cancelled, "Operation canceled");
-        let mut child = command.spawn().context("Starting vodka.exe")?;
+        let mut child = command.spawn().context("Starting finewine.exe")?;
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
         active.child = Some(child);

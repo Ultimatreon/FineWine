@@ -11,6 +11,7 @@ mod hooks;
 mod inspect;
 mod mips;
 mod mods;
+mod pack;
 mod pieces;
 mod run;
 mod shader;
@@ -37,13 +38,13 @@ static HEAP: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static HEAP: larp_gpu::Counting<mimalloc::MiMalloc> = larp_gpu::Counting(mimalloc::MiMalloc);
 
 /// The build's identity (`build.rs` `build_id`), kept in the executable as
-/// `VODKA-BUILD-ID:<id>;` for the release script to check and logged at start.
+/// `FINEWINE-BUILD-ID:<id>;` for the release script to check and logged at start.
 #[used]
-static BUILD_ID: &str = concat!("VODKA-BUILD-ID:", env!("VODKA_BUILD_ID"), ";");
+static BUILD_ID: &str = concat!("FINEWINE-BUILD-ID:", env!("FINEWINE_BUILD_ID"), ";");
 
 #[derive(Parser)]
 #[command(
-    name = "vodka",
+    name = "finewine",
     version,
     about = "FineWine · Leonida — Run an Xbox Series title natively on Windows"
 )]
@@ -163,6 +164,11 @@ enum Command {
     /// (`larp-gpu` `nvprofile.rs`). Exit code 0 set, 1 failed, 2 needs
     /// administrator rights, 3 nothing to do here.
     Nvprofile,
+    /// Export, inspect, import, or merge portable `.fwpk` shader & pipeline-list packs.
+    Pack {
+        #[command(subcommand)]
+        command: pack::PackCommand,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -180,7 +186,7 @@ enum Console {
 fn main() -> Result<()> {
     larp_core::logging::init();
     // Logs the whole marker so link-time optimisation cannot drop its text.
-    tracing::info!(build = std::hint::black_box(BUILD_ID), "vodka build");
+    tracing::info!(build = std::hint::black_box(BUILD_ID), "finewine build");
     larp_tracy::thread_name("larp-main");
     larp_tracy::wait_for_profiler();
     let cli = Cli::parse();
@@ -239,6 +245,7 @@ fn main() -> Result<()> {
         }
         Command::Config => show_config(),
         Command::Nvprofile => std::process::exit(larp_hle::nvprofile::command()),
+        Command::Pack { command } => pack::run(command),
     }
 }
 

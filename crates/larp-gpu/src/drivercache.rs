@@ -1,36 +1,62 @@
-//! Trims cold NVIDIA DXCache mappings from the Windows working set.
+//! Trims cold NVIDIA, AMD, and Intel shader-cache mappings from the Windows working set.
 
-use std::sync::Once;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, Once};
 use std::time::{Duration, Instant};
 
-/// Looks for views, then the thread ends.
+/// Looks for views on the startup cadence, then parks until pressure kicks.
 const LOOKS: u32 = 5;
 const PIECE: usize = 64 << 20;
 const PAGE: usize = 4096;
+/// Minimum interval between emergency UMA pressure trims (seconds).
+const PRESSURE_COOLDOWN_SECS: u64 = 30;
+/// Physical free RAM threshold below which UMA systems trim mapped driver caches (`2 GiB`).
+pub(crate) const UMA_LOW_PHYS_BYTES: u64 = 2 << 30;
+
+static STARTED: Once = Once::new();
+static TRIM_MODE: AtomicBool = AtomicBool::new(false);
+static KICK_PENDING: AtomicBool = AtomicBool::new(false);
+static LAST_KICK_MS: AtomicU64 = AtomicU64::new(0);
+static START_EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+static PRESSURE_GATE: Mutex<()> = Mutex::new(());
+static PRESSURE_WAKE: Condvar = Condvar::new();
 
 /// Seconds between looks and whether views are taken out; `None` off.
 fn switch() -> Option<(u64, bool)> {
     let v = std::env::var("LARP_DRIVER_CACHE_TRIM").unwrap_or_else(|_| "1".to_owned());
     match v.trim() {
+        "0" | "off" | "OFF" | "false" => None,
         "report" => Some((60, false)),
         "1" => Some((60, true)),
         s => s.parse::<u64>().ok().filter(|&n| n >= 2).map(|n| (n, true)),
     }
 }
 
-/// Whether a mapped file is the driver's shader cache, by its path as the
-/// system gives it (`\Device\HarddiskVolumeN\...\NVIDIA\DXCache\x.nvph`).
+/// Whether a mapped file is a GPU driver shader cache by its NT object path
+/// (`\NVIDIA\DXCache\`, `\AMD\DxCache\`, `\AMD\DxcCache\`, `\AMD\GLCache\`,
+/// `\Intel\ShaderCache\`, `\Intel\D3DCache\`).
 fn is_driver_cache(path: &str) -> bool {
-    path.to_ascii_lowercase().contains("\\nvidia\\dxcache\\")
+    let lower = path.to_ascii_lowercase();
+    [
+        "\\nvidia\\dxcache\\",
+        "\\amd\\dxcache\\",
+        "\\amd\\dxccache\\",
+        "\\amd\\glcache\\",
+        "\\intel\\shadercache\\",
+        "\\intel\\d3dcache\\",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 /// Called from periodic host maintenance. Scans and trims on its own worker.
 pub(crate) fn start() {
-    static STARTED: Once = Once::new();
     STARTED.call_once(|| {
         let Some((every, trim)) = switch() else {
             return;
         };
+        TRIM_MODE.store(trim, Ordering::Relaxed);
+        let _ = START_EPOCH.get_or_init(Instant::now);
         if let Err(error) = std::thread::Builder::new()
             .name("larp-driver-cache".into())
             .spawn(move || run(every, trim))
@@ -40,6 +66,43 @@ pub(crate) fn start() {
     });
 }
 
+/// Decides cleanly whether a UMA physical-RAM pressure signal should wake the
+/// trimmer, enforcing [`UMA_LOW_PHYS_BYTES`] and [`PRESSURE_COOLDOWN_SECS`].
+fn should_kick_for_pressure(
+    avail_phys_bytes: u64,
+    now_ms: u64,
+    last_kick_ms: &AtomicU64,
+) -> bool {
+    if avail_phys_bytes >= UMA_LOW_PHYS_BYTES {
+        return false;
+    }
+    let cooldown_ms = PRESSURE_COOLDOWN_SECS * 1000;
+    let prev = last_kick_ms.load(Ordering::Relaxed);
+    if prev != 0 && now_ms.saturating_sub(prev) < cooldown_ms {
+        return false;
+    }
+    last_kick_ms
+        .compare_exchange(prev, now_ms.max(1), Ordering::Relaxed, Ordering::Relaxed)
+        .is_ok()
+}
+
+/// Wakes the background trimmer immediately when physical free RAM drops below
+/// [`UMA_LOW_PHYS_BYTES`] on a UMA/APU system, rate-limited by [`PRESSURE_COOLDOWN_SECS`].
+pub(crate) fn kick_under_pressure(avail_phys_bytes: u64) {
+    if !TRIM_MODE.load(Ordering::Relaxed) {
+        return;
+    }
+    let now_ms = START_EPOCH
+        .get_or_init(Instant::now)
+        .elapsed()
+        .as_millis() as u64;
+    if !should_kick_for_pressure(avail_phys_bytes, now_ms, &LAST_KICK_MS) {
+        return;
+    }
+    KICK_PENDING.store(true, Ordering::Release);
+    PRESSURE_WAKE.notify_all();
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct CacheView {
     base: usize,
@@ -47,8 +110,63 @@ struct CacheView {
     path: String,
 }
 
+fn trim_sweep(done: &mut Vec<CacheView>, trim: bool, reason: &str) {
+    let t0 = Instant::now();
+    let views = find();
+    done.retain(|view| views.contains(view));
+    let mapped: u64 = views.iter().map(|v| v.len as u64).sum();
+    let fresh: Vec<_> = views.iter().filter(|v| !done.contains(v)).collect();
+    // `resident()` issues hundreds of `K32QueryWorkingSetEx` syscalls across
+    // gigabytes of DXCache mappings, holding the process working-set lock
+    // for ~15-19 seconds per look. Only query working-set residency in
+    // diagnostic `report` mode where no trimming occurs.
+    let back: u64 = if !trim {
+        done.iter().map(|v| resident(v.base, v.len)).sum()
+    } else {
+        0
+    };
+    let before: u64 = if !trim {
+        fresh.iter().map(|v| resident(v.base, v.len)).sum()
+    } else {
+        0
+    };
+    let mut skipped = 0;
+    if trim && !fresh.is_empty() {
+        for &view in &fresh {
+            let missed = take_out(view);
+            skipped += missed;
+            if missed == 0 {
+                done.push(view.clone());
+            }
+        }
+    }
+    let mb = |b: u64| b >> 20;
+    tracing::info!(
+        "driver shader cache (LARP_DRIVER_CACHE_TRIM, {reason}): {} views of {} MB mapped; new views {} \
+         {}; pieces skipped as the range was no longer that view {} (must be 0); {} ms",
+        views.len(),
+        mb(mapped),
+        fresh.len(),
+        if trim {
+            if fresh.is_empty() {
+                "already trimmed".to_owned()
+            } else {
+                "trimmed from working set".to_owned()
+            }
+        } else {
+            format!(
+                "with {} MB in the working set (report: left in); earlier views {} MB resident",
+                mb(before),
+                mb(back),
+            )
+        },
+        skipped,
+        t0.elapsed().as_millis(),
+    );
+}
+
 fn run(every: u64, trim: bool) {
-    use windows::Win32::System::Threading::{
+    use windows_sys::Win32::System::Threading::{
         GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_IDLE,
     };
     // SAFETY: sets the priority of this background maintenance worker to IDLE
@@ -59,59 +177,27 @@ fn run(every: u64, trim: bool) {
     }
     let mut done: Vec<CacheView> = Vec::new();
     for look in 1..=LOOKS {
-        std::thread::sleep(Duration::from_secs(every));
-        let t0 = Instant::now();
-        let views = find();
-        done.retain(|view| views.contains(view));
-        let mapped: u64 = views.iter().map(|v| v.len as u64).sum();
-        let fresh: Vec<_> = views.iter().filter(|v| !done.contains(v)).collect();
-        // `resident()` issues hundreds of `K32QueryWorkingSetEx` syscalls across
-        // gigabytes of DXCache mappings, holding the process working-set lock
-        // for ~15-19 seconds per look. Only query working-set residency in
-        // diagnostic `report` mode where no trimming occurs.
-        let back: u64 = if !trim {
-            done.iter().map(|v| resident(v.base, v.len)).sum()
+        let wait_guard = PRESSURE_GATE.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = PRESSURE_WAKE
+            .wait_timeout_while(wait_guard, Duration::from_secs(every), |_| {
+                !KICK_PENDING.load(Ordering::Acquire)
+            });
+        let pressure = KICK_PENDING.swap(false, Ordering::AcqRel);
+        let reason = if pressure {
+            format!("look {look}/{LOOKS}, uma-pressure")
         } else {
-            0
+            format!("look {look}/{LOOKS}")
         };
-        let before: u64 = if !trim {
-            fresh.iter().map(|v| resident(v.base, v.len)).sum()
-        } else {
-            0
-        };
-        let mut skipped = 0;
-        if trim && !fresh.is_empty() {
-            for &view in &fresh {
-                let missed = take_out(view);
-                skipped += missed;
-                if missed == 0 {
-                    done.push(view.clone());
-                }
-            }
-        }
-        let mb = |b: u64| b >> 20;
-        tracing::info!(
-            "driver shader cache (LARP_DRIVER_CACHE_TRIM), look {look} of {LOOKS}: {} views of {} MB mapped; new views {} \
-             {}; pieces skipped as the range was no longer that view {} (must be 0); {} ms",
-            views.len(),
-            mb(mapped),
-            fresh.len(),
-            if trim {
-                if fresh.is_empty() {
-                    "already trimmed".to_owned()
-                } else {
-                    "trimmed from working set".to_owned()
-                }
-            } else {
-                format!(
-                    "with {} MB in the working set (report: left in); earlier views {} MB resident",
-                    mb(before),
-                    mb(back),
-                )
-            },
-            skipped,
-            t0.elapsed().as_millis(),
-        );
+        trim_sweep(&mut done, trim, &reason);
+    }
+    if !trim {
+        return;
+    }
+    loop {
+        let wait_guard = PRESSURE_GATE.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = PRESSURE_WAKE.wait_while(wait_guard, |_| !KICK_PENDING.load(Ordering::Acquire));
+        KICK_PENDING.store(false, Ordering::Release);
+        trim_sweep(&mut done, true, "uma-pressure");
     }
 }
 
@@ -326,8 +412,34 @@ mod tests {
         assert!(is_driver_cache(
             r"\Device\HarddiskVolume3\Users\x\AppData\Local\NVIDIA\DxCache\0002a91c.nvph"
         ));
+        assert!(is_driver_cache(
+            r"\Device\HarddiskVolume3\Users\x\AppData\Local\AMD\DxCache\a91c99a368bd.bin"
+        ));
+        assert!(is_driver_cache(
+            r"\Device\HarddiskVolume3\Users\x\AppData\Local\AMD\DxcCache\0002a91c.bin"
+        ));
+        assert!(is_driver_cache(
+            r"\Device\HarddiskVolume3\Users\x\AppData\Local\AMD\GLCache\0002a91c.bin"
+        ));
+        assert!(is_driver_cache(
+            r"\Device\HarddiskVolume3\Users\x\AppData\LocalLow\Intel\ShaderCache\0002a91c.bin"
+        ));
         assert!(!is_driver_cache(
             r"\Device\HarddiskVolume3\Users\x\AppData\Local\D3DSCache\31ef\a.dxcache-shm"
+        ));
+    }
+
+    #[test]
+    fn uma_pressure_gate_throttles_repeat_kicks() {
+        let last = AtomicU64::new(0);
+        assert!(!should_kick_for_pressure(UMA_LOW_PHYS_BYTES, 1_000, &last));
+        assert!(!should_kick_for_pressure(UMA_LOW_PHYS_BYTES + 1, 1_000, &last));
+        assert!(should_kick_for_pressure(UMA_LOW_PHYS_BYTES - 1, 1_000, &last));
+        assert!(!should_kick_for_pressure(UMA_LOW_PHYS_BYTES - 1, 10_000, &last));
+        assert!(should_kick_for_pressure(
+            UMA_LOW_PHYS_BYTES - 1,
+            1_000 + PRESSURE_COOLDOWN_SECS * 1000,
+            &last
         ));
     }
 }

@@ -56,6 +56,11 @@ pub fn warm_container(container: &[u8]) -> Result<HostShader, String> {
     host_shader(container)
 }
 
+/// Translator + switch digest used for FineWine `.fwpk` pack compatibility checks.
+pub fn current_build_digest() -> [u8; 32] {
+    *build()
+}
+
 /// Shaders found in the disk cache and newly translated during this process.
 pub fn stats() -> (u64, u64) {
     counts()

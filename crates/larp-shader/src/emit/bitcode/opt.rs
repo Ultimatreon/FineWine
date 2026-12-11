@@ -3287,6 +3287,9 @@ impl Module {
                         if self.unary_float_arg(a, 7).is_some() {
                             return Some(a);
                         }
+                        if self.negated_float(a).is_some_and(|na| self.unary_float_arg(na, 6).is_some()) {
+                            return Some(self.f32(0));
+                        }
                         if let Some(&[inner_op, x, y]) = self.call_args(a, "dx.op.binary.f32")
                             && self.int_value(inner_op) == Some(35)
                         {
@@ -3294,7 +3297,7 @@ impl Module {
                                 if self.f32_value(lower).is_some_and(|k| k <= 0.0) {
                                     self.insts[i as usize].op = Op::Call(f, vec![opcode, v]);
                                     *changed = true;
-                                    break;
+                                    return None;
                                 }
                             }
                         }
@@ -3302,14 +3305,37 @@ impl Module {
                         if let Some(x) = self.f32_value(a).filter(|v| v.is_finite()) {
                             return Some(self.f32(x.abs().to_bits()));
                         }
-                        if self.unary_float_arg(a, 6).is_some() {
+                        if self.unary_float_arg(a, 6).is_some()
+                            || self.unary_float_arg(a, 7).is_some()
+                        {
                             return Some(a);
                         }
                         if let Some(v) = self.negated_float(a) {
                             self.insts[i as usize].op = Op::Call(f, vec![opcode, v]);
                             *changed = true;
+                            return None;
                         }
                     }
+                }
+                if name == "dx.op.waveAnyTrue"
+                    && let &[_, cond] = args.as_slice()
+                    && let Some((1, bits)) = self.int_k(cond)
+                    && bits == 0
+                {
+                    return Some(self.bool(false));
+                }
+                if name == "dx.op.waveAllTrue"
+                    && let &[_, cond] = args.as_slice()
+                    && let Some((1, bits)) = self.int_k(cond)
+                    && bits != 0
+                {
+                    return Some(self.bool(true));
+                }
+                if name.starts_with("dx.op.waveActiveAllEqual.")
+                    && let &[_, val] = args.as_slice()
+                    && matches!(val, V::Const(_))
+                {
+                    return Some(self.bool(true));
                 }
                 None
             }
@@ -5784,11 +5810,12 @@ impl Module {
     }
 
     /// Contracts single-use, same-block `fmul` + `fadd` (and `fmul` + `fsub` with
-    /// a finite constant) into `dx.op.tertiary.f32(FMad)` ONLY for instructions
-    /// outside [`Module::strict_fp_insts`], preserving 100% bit-exact `SV_Position`
-    /// and `SV_Depth` invariance.
+    /// finite constants or pre-negated operands) into `dx.op.tertiary.f32(FMad)`,
+    /// and rewrites non-strict `a / sqrt(x)` into fast `a * rsqrt(x)` ONLY
+    /// outside strict `SV_Position` / `SV_Depth` / `isSpecialFloat` cones.
     fn contract_non_strict_fmad(&mut self) {
         let strict_fp = self.strict_fp_insts();
+        let strict_cone = self.strict_cone_insts();
         let reached = self.reached();
         let mut uses = vec![0u32; self.insts.len()];
         let mut def_block = vec![usize::MAX; self.insts.len()];
@@ -5814,16 +5841,51 @@ impl Module {
             }
         }
         let mut fmad_decl: Option<(u32, V)> = None;
+        let mut rsqrt_decl: Option<(u32, V)> = None;
         let num_blocks = self.blocks.len();
         for b in 0..num_blocks {
             if !reached[b] {
                 continue;
             }
-            for pos in 0..self.blocks[b].body.len() {
+            let mut pos = 0usize;
+            while pos < self.blocks[b].body.len() {
                 let i = self.blocks[b].body[pos];
-                if strict_fp[i as usize]
-                    || !matches!(self.types[self.insts[i as usize].ty.0 as usize], TypeDef::Float)
+                let ty = self.insts[i as usize].ty;
+                if matches!(self.types[ty.0 as usize], TypeDef::Float)
+                    && !strict_cone[i as usize]
+                    && let Op::Bin(Bin::SDiv, num, den) = self.insts[i as usize].op
+                    && let Some(sqrt_x) = self.unary_float_arg(den, 24)
+                    && matches!(den, V::Inst(di) if !strict_cone[di as usize])
+                    && !self.may_be_non_finite(num, 1)
                 {
+                    let (unary_fn, k25) = *rsqrt_decl.get_or_insert_with(|| {
+                        let f32t = self.float();
+                        let i32t = self.int(32);
+                        let sig = self.func_ty(f32t, vec![i32t, f32t]);
+                        let V::Func(f) =
+                            self.function("dx.op.unary.f32", sig, Some(Attr::ReadNone), false)
+                        else {
+                            unreachable!()
+                        };
+                        (f, self.i32(25))
+                    });
+                    if self.f32_value(num) == Some(1.0) {
+                        self.insts[i as usize].op = Op::Call(unary_fn, vec![k25, sqrt_x]);
+                    } else {
+                        let rsqrt_idx = self.insts.len() as u32;
+                        self.insts.push(Inst {
+                            ty,
+                            op: Op::Call(unary_fn, vec![k25, sqrt_x]),
+                        });
+                        self.blocks[b].body.insert(pos, rsqrt_idx);
+                        pos += 1;
+                        self.insts[i as usize].op = Op::Bin(Bin::Mul, num, V::Inst(rsqrt_idx));
+                    }
+                    pos += 1;
+                    continue;
+                }
+                if strict_fp[i as usize] || !matches!(self.types[ty.0 as usize], TypeDef::Float) {
+                    pos += 1;
                     continue;
                 }
                 let fmad_operands = match self.insts[i as usize].op {
@@ -5863,15 +5925,23 @@ impl Module {
                                 _ => None,
                             }
                         };
-                        if let Some((x, y)) = single_mul(a)
-                            && let Some(kb) = self.f32_value(b_op).filter(|v| v.is_finite())
-                        {
-                            Some((x, y, self.f32((-kb).to_bits())))
+                        if let Some((x, y)) = single_mul(a) {
+                            if let Some(kb) = self.f32_value(b_op).filter(|v| v.is_finite()) {
+                                Some((x, y, self.f32((-kb).to_bits())))
+                            } else if let Some(neg_b) = self.negated_float(b_op) {
+                                Some((x, y, neg_b))
+                            } else {
+                                None
+                            }
                         } else if let Some((x, y)) = single_mul(b_op) {
                             if let Some(kx) = self.f32_value(x).filter(|v| v.is_finite()) {
                                 Some((self.f32((-kx).to_bits()), y, a))
                             } else if let Some(ky) = self.f32_value(y).filter(|v| v.is_finite()) {
                                 Some((x, self.f32((-ky).to_bits()), a))
+                            } else if let Some(nx) = self.negated_float(x) {
+                                Some((nx, y, a))
+                            } else if let Some(ny) = self.negated_float(y) {
+                                Some((x, ny, a))
                             } else {
                                 None
                             }
@@ -5895,6 +5965,7 @@ impl Module {
                     });
                     self.insts[i as usize].op = Op::Call(fmad_fn, vec![k46, x, y, z]);
                 }
+                pos += 1;
             }
         }
     }
@@ -13231,5 +13302,106 @@ mod pr3145_tests {
             .any(|&id| matches!(&s.m.insts[id as usize].op, Op::Call(f, args) if s.m.funcs[*f as usize].name == "dx.op.unary.f32" && s.m.int_value(args[0]) == Some(7)));
         assert!(!has_binary_f32, "med3(x, 0.0, 1.0) should collapse all FMin/FMax calls");
         assert!(has_sat, "med3(x, 0.0, 1.0) should fold to Saturate(x)");
+    }
+
+    #[test]
+    fn rsqrt_normalization_and_dynamic_fsub_fmad_preserve_sv_position() {
+        let mut s = crate::emit::shader::Shader::new(false);
+        let b = s.entry;
+        let f32t = s.t.f32;
+        let i8t = s.m.int(8);
+        let ptr = s.m.global("in", f32t, 3);
+        let [a, x, y, z] = std::array::from_fn(|_| s.m.load(b, ptr));
+
+        // SV_Position (sigId 0) normalization: must preserve exact Sqrt + SDiv.
+        let pos_sqrt = s.op(b, "unary.f32", Attr::ReadNone, f32t, 24, &[x]);
+        let f1 = s.m.f32(1.0f32.to_bits());
+        let f0 = s.m.f32(0);
+        let pos_div = s.m.bin(b, Bin::SDiv, f1, pos_sqrt);
+
+        // TEXCOORD0 (sigId 1) normalization + negated dynamic fsub:
+        // a / Sqrt(y) -> a * Rsqrt(y), and (a * x) - (-z) -> FMad(a, x, z).
+        let tex_sqrt = s.op(b, "unary.f32", Attr::ReadNone, f32t, 24, &[y]);
+        let tex_div = s.m.bin(b, Bin::SDiv, a, tex_sqrt);
+        let neg_z = s.m.bin(b, Bin::Sub, f0, z);
+        let prod = s.m.bin(b, Bin::Mul, a, x);
+        let sub_neg = s.m.bin(b, Bin::Sub, prod, neg_z);
+
+        let k0 = s.m.i32(0);
+        let k1 = s.m.i32(1);
+        let c0 = s.m.int_const(i8t, 0);
+        let void = s.t.void;
+        s.op(b, "storeOutput.f32", Attr::NoUnwind, void, 5, &[k0, k0, c0, pos_div]);
+        s.op(b, "storeOutput.f32", Attr::NoUnwind, void, 5, &[k1, k0, c0, tex_div]);
+        s.op(b, "storeOutput.f32", Attr::NoUnwind, void, 5, &[k1, k0, c0, sub_neg]);
+        s.m.terminate(b, Term::Ret);
+
+        s.m.set_fast_fp(true);
+        s.m.set_strict_outputs(vec![0]);
+        s.m.set_allow_fmad_contract(true);
+        s.m.optimise(FOLD | DEAD);
+
+        let V::Inst(pdiv) = pos_div else { unreachable!() };
+        let V::Inst(tdiv) = tex_div else { unreachable!() };
+        let V::Inst(sneg) = sub_neg else { unreachable!() };
+        assert!(matches!(s.m.insts[pdiv as usize].op, Op::Bin(Bin::SDiv, ..)));
+        assert!(matches!(s.m.insts[tdiv as usize].op, Op::Bin(Bin::Mul, lhs, _) if lhs == a));
+        assert!(
+            s.m.blocks[b].body.iter().any(|&id| matches!(
+                &s.m.insts[id as usize].op,
+                Op::Call(f, args) if s.m.funcs[*f as usize].name == "dx.op.unary.f32"
+                    && s.m.int_value(args[0]) == Some(25)
+                    && args[1] == y
+            )),
+            "expected Rsqrt(y) in TEXCOORD0 normalization"
+        );
+        assert!(matches!(
+            &s.m.insts[sneg as usize].op,
+            Op::Call(f, args) if s.m.funcs[*f as usize].name == "dx.op.tertiary.f32"
+                && s.m.int_value(args[0]) == Some(46)
+                && args[1] == a
+                && args[2] == x
+                && args[3] == z
+        ));
+    }
+
+    #[test]
+    fn wave_constant_predicates_and_saturate_abs_fold() {
+        let mut s = crate::emit::shader::Shader::new(false);
+        let b = s.entry;
+        let ptr = s.m.global("in", s.t.f32, 3);
+        let x = s.m.load(b, ptr);
+
+        let abs_x = s.op(b, "unary.f32", Attr::ReadNone, s.t.f32, 6, &[x]);
+        let f0 = s.m.f32(0);
+        let neg_abs = s.m.bin(b, Bin::Sub, f0, abs_x);
+        let sat_neg = s.op(b, "unary.f32", Attr::ReadNone, s.t.f32, 7, &[neg_abs]);
+
+        let b_false = s.m.bool(false);
+        let b_true = s.m.bool(true);
+        let k7 = s.m.i32(7);
+        let any_false = s.op(b, "waveAnyTrue", Attr::NoUnwind, s.t.i1, 113, &[b_false]);
+        let all_true = s.op(b, "waveAllTrue", Attr::NoUnwind, s.t.i1, 114, &[b_true]);
+        let eq_const = s.op(b, "waveActiveAllEqual.i32", Attr::NoUnwind, s.t.i1, 115, &[k7]);
+
+        let out_f = s.m.global("out_f", s.t.f32, 3);
+        let out_b = s.m.global("out_b", s.t.i1, 3);
+        s.m.store(b, out_f, sat_neg);
+        s.m.store(b, out_b, any_false);
+        s.m.store(b, out_b, all_true);
+        s.m.store(b, out_b, eq_const);
+        s.m.terminate(b, Term::Ret);
+
+        s.m.set_fast_fp(true);
+        s.m.optimise(FOLD | DEAD);
+
+        let has_wave = s.m.blocks[b].body.iter().any(|&id| {
+            matches!(&s.m.insts[id as usize].op, Op::Call(f, _) if s.m.funcs[*f as usize].name.starts_with("dx.op.wave"))
+        });
+        assert!(!has_wave, "constant wave predicates should fold completely");
+        let has_sat = s.m.blocks[b].body.iter().any(|&id| {
+            matches!(&s.m.insts[id as usize].op, Op::Call(f, args) if s.m.funcs[*f as usize].name == "dx.op.unary.f32" && s.m.int_value(args[0]) == Some(7))
+        });
+        assert!(!has_sat, "Saturate(-abs(x)) should fold to 0.0");
     }
 }

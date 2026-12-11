@@ -202,6 +202,15 @@ pub fn current() -> u64 {
     FRAME.load(Ordering::Relaxed)
 }
 
+/// Active target FPS derived from the active frame clock interval (`None` if uncapped).
+pub(crate) fn current_target_fps() -> Option<u32> {
+    let us = clock().as_ref().map(|c| c.interval.as_micros() as u64).unwrap_or(0);
+    if us == 0 {
+        return None;
+    }
+    Some(((1_000_000 + us / 2) / us).clamp(20, 240) as u32)
+}
+
 /// Per event kind (origin, vblank, flip and later kinds): the last tick a
 /// wait for it ended on.
 static LAST: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];

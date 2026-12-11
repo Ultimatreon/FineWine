@@ -70,6 +70,8 @@ pub struct LaunchOptions {
     pub fsr_fg_async: bool,
     pub amd_mode: String,
     pub apu_mode: String,
+    pub drs: String,
+    pub drs_floor: String,
     pub weather_fix: bool,
     pub ds_triggers: bool,
     pub ds_trigger_strength: String,
@@ -113,6 +115,8 @@ impl Default for LaunchOptions {
             fsr_fg_async: false,
             amd_mode: "auto".into(),
             apu_mode: "auto".into(),
+            drs: "off".into(),
+            drs_floor: "0.50".into(),
             weather_fix: false,
             ds_triggers: true,
             ds_trigger_strength: "strong".into(),
@@ -220,6 +224,8 @@ impl Config {
             .filter(|dir| !dir.as_os_str().is_empty())
             .flat_map(|dir| {
                 [
+                    dir.join("finewine.exe"),
+                    dir.join("bin").join("finewine.exe"),
                     dir.join("vodka.exe"),
                     dir.join("bin").join("vodka.exe"),
                     dir.join("larp.exe"),
@@ -355,6 +361,14 @@ impl Config {
             "Choose a valid anisotropic filtering limit"
         );
         ensure!(
+            matches!(options.drs.as_str(), "off" | "auto" | "30" | "40" | "60" | "90" | "120"),
+            "Choose a valid Dynamic Resolution target"
+        );
+        ensure!(
+            matches!(options.drs_floor.as_str(), "0.667" | "0.58" | "0.50" | "apu"),
+            "Choose a valid Dynamic Resolution minimum scale"
+        );
+        ensure!(
             SUPPORTED_LANGUAGES.contains(&self.language.as_str()),
             "Choose a supported launcher language"
         );
@@ -441,7 +455,8 @@ pub fn is_launcher_exe(path: &Path) -> bool {
         .file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| {
-            n.eq_ignore_ascii_case("vodka-launcher.exe")
+            n.eq_ignore_ascii_case("finewine-launcher.exe")
+                || n.eq_ignore_ascii_case("vodka-launcher.exe")
                 || n.eq_ignore_ascii_case("larp-launcher.exe")
         });
     if by_name {
@@ -467,11 +482,11 @@ pub fn validate_path(key: &str, path: &Path) -> Result<()> {
                     && path
                         .extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")),
-                "Select the FineWine Core executable (vodka.exe)"
+                "Select the FineWine Core executable (finewine.exe)"
             );
             ensure!(
                 !is_launcher_exe(path),
-                "That is the launcher itself (vodka-launcher.exe). Select vodka.exe instead."
+                "That is the launcher itself (finewine-launcher.exe). Select finewine.exe instead."
             );
         }
         "dataDir" => {
@@ -519,23 +534,29 @@ pub fn migrate_core_exe(paths: &mut Paths, beside: Option<&Path>) -> bool {
         .larp_exe
         .file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("larp.exe"));
+        .is_some_and(|n| {
+            n.eq_ignore_ascii_case("larp.exe") || n.eq_ignore_ascii_case("vodka.exe")
+        });
     if is_legacy_name
         && let Some(parent) = paths.larp_exe.parent()
     {
-        let sibling = parent.join("vodka.exe");
-        if sibling.is_file() {
-            paths.larp_exe = sibling;
-            return true;
+        for name in ["finewine.exe", "vodka.exe"] {
+            let sibling = parent.join(name);
+            if sibling.is_file() && sibling != paths.larp_exe {
+                paths.larp_exe = sibling;
+                return true;
+            }
         }
     }
     if (paths.larp_exe.as_os_str().is_empty() || !paths.larp_exe.is_file())
         && let Some(dir) = beside
     {
-        let beside_vodka = dir.join("vodka.exe");
-        if beside_vodka.is_file() {
-            paths.larp_exe = beside_vodka;
-            return true;
+        for name in ["finewine.exe", "vodka.exe"] {
+            let beside_core = dir.join(name);
+            if beside_core.is_file() {
+                paths.larp_exe = beside_core;
+                return true;
+            }
         }
     }
     false
@@ -582,18 +603,18 @@ mod tests {
     }
 
     #[test]
-    fn migrates_legacy_larp_exe_to_vodka_exe() {
+    fn migrates_legacy_larp_and_vodka_exe_to_finewine_exe() {
         let dir = tempfile::tempdir().unwrap();
-        let legacy = dir.path().join("larp.exe");
-        let vodka = dir.path().join("vodka.exe");
+        let legacy = dir.path().join("vodka.exe");
+        let finewine = dir.path().join("finewine.exe");
         fs::write(&legacy, b"old").unwrap();
-        fs::write(&vodka, b"new").unwrap();
+        fs::write(&finewine, b"new").unwrap();
         let mut paths = Paths {
             larp_exe: legacy,
             ..Paths::default()
         };
         assert!(migrate_core_exe(&mut paths, None));
-        assert_eq!(paths.larp_exe, vodka);
+        assert_eq!(paths.larp_exe, finewine);
     }
 
     #[test]

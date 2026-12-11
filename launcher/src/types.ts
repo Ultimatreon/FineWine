@@ -79,6 +79,8 @@ export interface LaunchOptions {
   fsrFgAsync: boolean
   amdMode: string
   apuMode: string
+  drs: string
+  drsFloor: string
   weatherFix: boolean
   dsTriggers: boolean
   dsTriggerStrength: string

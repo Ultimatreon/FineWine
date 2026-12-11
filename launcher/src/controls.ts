@@ -19,10 +19,10 @@ export const pathFields: PathFieldMeta[] = [
   },
   {
     key: 'larpExe',
-    label: 'FineWine Core (vodka.exe)',
-    shortLabel: 'vodka.exe',
+    label: 'FineWine Core (finewine.exe)',
+    shortLabel: 'finewine.exe',
     ext: 'exe',
-    help: 'Path to vodka.exe',
+    help: 'Path to finewine.exe',
   },
   {
     key: 'dataDir',
@@ -264,6 +264,33 @@ export const launchFields: LaunchFieldMeta[] = [
     label: 'FSR Frame Gen Async Compute',
     description: 'Runs AMD FidelityFX 3.1/4 optical-flow & frame interpolation asynchronously (LARP_FSR_FG_ASYNC=1) to overlap with rendering on RDNA/Arc/RTX GPUs.',
     control: 'toggle',
+  },
+  {
+    key: 'drs',
+    label: 'Dynamic Resolution Scaler (DRS)',
+    description: 'Closed-loop frame-time governor (LARP_DRS) that steps render scale cleanly down/up across discrete tiers to hold your target FPS without thrashing.',
+    control: 'select',
+    choices: [
+      ['off', 'Off (Fixed Scale)'],
+      ['auto', 'Auto (Follows FPS Cap)'],
+      ['30', '30 FPS Target'],
+      ['40', '40 FPS Target (Series S / 120Hz)'],
+      ['60', '60 FPS Target'],
+      ['90', '90 FPS Target'],
+      ['120', '120 FPS Target'],
+    ],
+  },
+  {
+    key: 'drsFloor',
+    label: 'DRS Minimum Render Scale',
+    description: 'Lowest internal render ratio Dynamic Resolution Scaling is allowed to drop to during heavy GPU bursts (LARP_DRS_FLOOR).',
+    control: 'select',
+    choices: [
+      ['0.667', 'Quality Floor (67%)'],
+      ['0.58', 'Balanced Floor (58%)'],
+      ['0.50', 'Performance Floor (50%)'],
+      ['apu', 'APU Extreme Floor (42%)'],
+    ],
   },
   {
     key: 'amdMode',
@@ -547,6 +574,8 @@ export const perfTuningFields: string[] = [
 export const upscalingTabFields: string[] = [
   'upscaler',
   'upscaler_mode',
+  'drs',
+  'drsFloor',
   'dlssPreset',
   'ray_reconstruction',
   'dlssInt8',

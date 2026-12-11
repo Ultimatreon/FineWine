@@ -179,7 +179,44 @@ fn refresh_look(l: &mut Look) {
     add(LOOKS, 1);
     if l.figures.is_some_and(|f| f.used > f.target()) {
         add(LOOKS_OVER, 1);
+        if crate::host::host().is_some_and(|h| h.apu_mode_active())
+            && let Some(avail) = avail_phys_bytes()
+        {
+            crate::drivercache::kick_under_pressure(avail);
+        }
     }
+}
+
+/// Available physical system RAM in bytes (`GlobalMemoryStatusEx::ullAvailPhys`).
+pub(crate) fn avail_phys_bytes() -> Option<u64> {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        dw_length: u32,
+        dw_memory_load: u32,
+        ull_total_phys: u64,
+        ull_avail_phys: u64,
+        ull_total_page_file: u64,
+        ull_avail_page_file: u64,
+        ull_total_virtual: u64,
+        ull_avail_virtual: u64,
+        ull_avail_extended_virtual: u64,
+    }
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+    }
+    let mut mem = MemoryStatusEx {
+        dw_length: size_of::<MemoryStatusEx>() as u32,
+        dw_memory_load: 0,
+        ull_total_phys: 0,
+        ull_avail_phys: 0,
+        ull_total_page_file: 0,
+        ull_avail_page_file: 0,
+        ull_total_virtual: 0,
+        ull_avail_virtual: 0,
+        ull_avail_extended_virtual: 0,
+    };
+    // SAFETY: initialized MEMORYSTATUSEX buffer on the stack.
+    (unsafe { GlobalMemoryStatusEx(&mut mem) } != 0).then_some(mem.ull_avail_phys)
 }
 
 /// The card's memory as the layer goes by it this frame; `None`: the

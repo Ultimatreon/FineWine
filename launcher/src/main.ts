@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { open } from '@tauri-apps/plugin-dialog'
+import { open, save } from '@tauri-apps/plugin-dialog'
 import {
   advancedEngineFields,
   advancedGroup,
@@ -686,7 +686,7 @@ function getTopbarSubtitle(): string {
     case 'Play':
       return ready
         ? `FineWine · Leonida v${boot?.appVersion ?? ''} · Quick settings save automatically and apply when the game starts.`
-        : 'Two steps: point FineWine at the game and at vodka.exe. Everything else is set up for you.'
+        : 'Two steps: point FineWine at the game and at finewine.exe. Everything else is set up for you.'
     case 'Setup':
       return 'Checks your PC for the usual causes of crashes and low FPS, and fixes them in one click.'
     case 'Settings':
@@ -1114,7 +1114,7 @@ function renderFirstRunSetup(): string {
         <li class="setup-step ${step2Done ? 'done' : step1Done ? 'now' : ''}">
           <span class="step-num">${step2Done ? icons.check : '2'}</span>
           <div class="step-copy">
-            <strong>Locate vodka.exe</strong>
+            <strong>Locate finewine.exe</strong>
             <small class="${pathStates.larpExe.state === 'error' ? 'bad' : ''}">${esc(
               step2Done ? config.paths.larpExe : pathStates.larpExe.state === 'error' ? pathStates.larpExe.detail : 'Found automatically when placed beside the launcher',
             )}</small>
@@ -2662,7 +2662,7 @@ function renderRuntimes(): string {
             </article>`
         })
         .join('')
-    : `<div class="empty-state">${runtimeLoading ? 'Verifying local runtime SHA-256 digests…' : 'Configure vodka.exe first to inspect runtimes.'}</div>`
+    : `<div class="empty-state">${runtimeLoading ? 'Verifying local runtime SHA-256 digests…' : 'Configure finewine.exe first to inspect runtimes.'}</div>`
 
   return `
     <div class="runtimes-stack">
@@ -2676,7 +2676,7 @@ function renderRuntimes(): string {
             </span>
           </div>
           <div class="runtimes-dir">
-            <span class="runtimes-dir-text" title="${esc(root || 'Not configured')}">${esc(root || 'Configure vodka.exe to set runtime directory')}</span>
+            <span class="runtimes-dir-text" title="${esc(root || 'Not configured')}">${esc(root || 'Configure finewine.exe to set runtime directory')}</span>
             ${root ? `<button type="button" class="btn sm icon-only ghost" data-action="copy-runtime-dir" title="Copy runtime folder path" aria-label="Copy runtime folder path">${icons.copy}</button>` : ''}
           </div>
         </div>
@@ -3461,6 +3461,8 @@ function applyPerformancePreset(profile: 'series-s-perf' | 'balanced-laptop' | '
   config.launch.maxAniso = ultra ? '16' : lean || highFps ? (uma ? 'auto' : '4') : uma ? 'auto' : '8'
   config.launch.hostFloat = nvidia
   config.launch.fsrFgAsync = !nvidia && !intel && highFps
+  config.launch.drs = ultra ? 'off' : highFps ? '120' : lean ? '40' : 'auto'
+  config.launch.drsFloor = ultra ? '0.667' : uma ? 'apu' : '0.50'
   // Leave mipBias on Auto (null) for dynamic log2(render/display) auto-soft / auto sharpness unless Ultra sets 1024 MiB cache.
   if (ultra && vramGib >= 11) {
     config.launch.keptMipsMb = 1024
@@ -3721,6 +3723,7 @@ let setupChecks: SetupCheck[] = []
 let setupLoading = false
 let setupBusy: string | null = null
 let setupResults: Record<string, string> = {}
+let shaderPackStatus = ''
 let saveSources: SaveSource[] | null = null
 let savesExtra: string | null = null
 
@@ -3883,6 +3886,26 @@ function renderSaves(): string {
     <section class="card" aria-label="LarpCity saves">${rows}</section>`
 }
 
+function renderShaderPackCard(): string {
+  const readyPack = Boolean(config.paths.larpExe && config.paths.cacheDir)
+  const busy = setupBusy === 'pack' || isBusyProcess()
+  return `
+    <section class="runtimes-header-bar">
+      <div class="runtimes-summary">
+        <div class="runtimes-summary-top">
+          <span class="card-title">Portable Shader Cache Packs (.fwpk)</span>
+        </div>
+        <div class="runtimes-dir">
+          <span class="runtimes-dir-text">${esc(shaderPackStatus || 'Share or import GPU-independent SM 6.6 DXIL translations and pipeline discovery lists across NVIDIA, AMD, and Intel PCs.')}</span>
+        </div>
+      </div>
+      <div class="runtimes-top-actions">
+        <button type="button" class="btn sm" data-action="pack-export"${!readyPack || busy ? ' disabled' : ''}>${icons.download}<span>Export .fwpk</span></button>
+        <button type="button" class="btn sm primary" data-action="pack-import"${!readyPack || busy ? ' disabled' : ''}>${icons.folder}<span>Import .fwpk</span></button>
+      </div>
+    </section>`
+}
+
 function renderSetup(): string {
   const problems = setupChecks.filter(c => c.status === 'bad' || c.status === 'warn')
   const fixable = setupChecks.filter(c => c.fix && c.id !== 'gpu' && c.id !== 'driver')
@@ -3911,6 +3934,7 @@ function renderSetup(): string {
         </div>
       </section>
       <section class="card" aria-label="PC checks">${list}</section>
+      ${renderShaderPackCard()}
       ${renderSaves()}
     </div>`
 }
@@ -4111,6 +4135,62 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'setup-apply-all':
       await applyAllSetupFixes()
       break
+    case 'pack-export': {
+      const target = await save({
+        title: 'Export FineWine Shader Cache Pack',
+        defaultPath: 'finewine-shaders.fwpk',
+        filters: [{ name: 'FineWine Shader Pack', extensions: ['fwpk'] }],
+      })
+      if (typeof target === 'string') {
+        setupBusy = 'pack'
+        shaderPackStatus = 'Exporting compressed .fwpk pack…'
+        renderPane()
+        try {
+          shaderPackStatus = await invoke<string>('export_shader_pack', {
+            config,
+            out: target,
+            includePipelines: true,
+          })
+          setNotice(shaderPackStatus)
+        } catch (error) {
+          shaderPackStatus = String(error)
+          setNotice(shaderPackStatus, true)
+        } finally {
+          setupBusy = null
+          renderPane()
+        }
+      }
+      break
+    }
+    case 'pack-import': {
+      const chosen = await open({
+        title: 'Import FineWine Shader Cache Pack',
+        multiple: false,
+        filters: [{ name: 'FineWine Shader Pack', extensions: ['fwpk'] }],
+      })
+      if (typeof chosen === 'string') {
+        setupBusy = 'pack'
+        shaderPackStatus = 'Verifying and importing .fwpk pack…'
+        renderPane()
+        try {
+          const info = await invoke<string>('inspect_shader_pack', { config, pack: chosen })
+          const res = await invoke<string>('import_shader_pack', {
+            config,
+            pack: chosen,
+            overwrite: false,
+          })
+          shaderPackStatus = `${res} · ${info.split('\n').slice(1, 3).join(' | ')}`
+          setNotice(res)
+        } catch (error) {
+          shaderPackStatus = String(error)
+          setNotice(shaderPackStatus, true)
+        } finally {
+          setupBusy = null
+          renderPane()
+        }
+      }
+      break
+    }
     case 'saves-browse': {
       const chosen = await open({ title: 'Select your LarpCity folder', directory: true, multiple: false })
       if (typeof chosen === 'string') {
@@ -4843,11 +4923,11 @@ function mountShell(): void {
           </span>
         </button>
         <div class="fw-footer-links">
-          <button type="button" class="fw-mini-link fluxer" data-action="open-link" data-link="fluxer" title="Join upstream VODKA community on Fluxer">
-            ${icons.chat}<span>Fluxer</span>
+          <button type="button" class="fw-mini-link fluxer" data-action="open-link" data-link="fluxer" title="Open community chat">
+            ${icons.chat}<span>Community</span>
           </button>
-          <button type="button" class="fw-mini-link kofi" data-action="open-link" data-link="kofi" title="Support upstream author skuza on Ko-fi">
-            ${icons.kofi}<span>Support VODKA</span>
+          <button type="button" class="fw-mini-link" data-action="open-link" data-link="finewine-github" title="Open FineWine on GitHub">
+            ${icons.spark}<span>FineWine GitHub</span>
           </button>
         </div>
       </footer>

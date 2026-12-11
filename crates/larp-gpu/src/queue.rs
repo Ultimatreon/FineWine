@@ -1116,6 +1116,20 @@ extern "system" fn present(
     // Diagnostics: the pass recorder's frame, triggers and saves.
     #[cfg(feature = "diagnostics")]
     crate::passrec::presented(frame);
+    {
+        static LAST_PRESENT: std::sync::Mutex<Option<std::time::Instant>> =
+            std::sync::Mutex::new(None);
+        let now = std::time::Instant::now();
+        let dt = {
+            let mut prev = LAST_PRESENT.lock().unwrap_or_else(|e| e.into_inner());
+            let dt = prev.map(|t| now.saturating_duration_since(t));
+            *prev = Some(now);
+            dt
+        };
+        if let Some(dt) = dt {
+            crate::drs::tick(frame, dt);
+        }
+    }
     if let Some(hook) = ON_PRESENT.get() {
         hook();
     }
