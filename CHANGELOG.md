@@ -29,7 +29,7 @@
 - **Fixed bright screen-door moiré in DLSS Ray Reconstruction (PR #242 by @Jaerin):**
   - Preserved the signed normal-to-view dot product in `crates/larp-gpu/src/rr/convert.rs` and clamped `saturate(abs(NoV))` inside `EnvBRDFApprox2` so back-facing normals no longer collapse to grazing angles.
 - **Cleaned retired shader overrides from the release package (#227):**
-  - Excluded 13 retired `.dxil` files from `vodka-win64.zip` (now ships 163 active shaders instead of 176).
+  - Excluded 13 retired `.dxil` files from `finewine-win64.zip` (now ships 163 active shaders instead of 176).
 
 ### Frame Generation & Display
 - **Fixed `frame_generator = xess` in `settings.ini` silently falling back to DLSS FG (#265):**

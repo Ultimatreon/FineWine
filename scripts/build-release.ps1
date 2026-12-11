@@ -254,7 +254,7 @@ $shaderFiles = foreach ($source in $sources) {
 }
 
 
-$package = 'vodka-win64'
+$package = 'finewine-win64'
 $zipName = "$package.zip"
 $dist = Join-Path $repo 'dist'
 $release = Join-Path $dist $package
