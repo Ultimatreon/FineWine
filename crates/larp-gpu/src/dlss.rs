@@ -1413,17 +1413,17 @@ fn set_eval_common(
     map.set_resource(c"Depth", depth);
     map.set_resource(c"MotionVectors", vectors);
     map.set_resource(c"ExposureTexture", exposure.unwrap_or(std::ptr::null_mut()));
-    map.set_f32(c"Jitter.Offset.X", jitter[0]);
-    map.set_f32(c"Jitter.Offset.Y", jitter[1]);
-    map.set_f32(c"MV.Scale.X", if scale[0] == 0.0 { 1.0 } else { scale[0] });
-    map.set_f32(c"MV.Scale.Y", if scale[1] == 0.0 { 1.0 } else { scale[1] });
+    map.set_f32(c"Jitter.Offset.X", sanitize_jitter(jitter[0]));
+    map.set_f32(c"Jitter.Offset.Y", sanitize_jitter(jitter[1]));
+    map.set_f32(c"MV.Scale.X", sanitize_scale(scale[0]));
+    map.set_f32(c"MV.Scale.Y", sanitize_scale(scale[1]));
     map.set_i32(c"Reset", i32::from(reset));
     map.set_f32(c"Sharpness", 0.0);
     map.set_u32(c"DLSS.Render.Subrect.Dimensions.Width", render[0]);
     map.set_u32(c"DLSS.Render.Subrect.Dimensions.Height", render[1]);
     map.set_f32(c"DLSS.Pre.Exposure", sanitize_pre_exposure(pre_exposure));
     map.set_f32(c"DLSS.Exposure.Scale", 1.0);
-    map.set_f32(c"FrameTimeDeltaInMsec", frame_ms);
+    map.set_f32(c"FrameTimeDeltaInMsec", sanitize_frame_ms(frame_ms));
 }
 
 /// The title's pre-exposure where DLSS can use it (finite and above 0),
@@ -1431,6 +1431,18 @@ fn set_eval_common(
 /// the picture DLSS hands back.
 fn sanitize_pre_exposure(pre_exposure: f32) -> f32 {
     if pre_exposure.is_finite() && pre_exposure > 0.0 { pre_exposure } else { 1.0 }
+}
+
+fn sanitize_jitter(v: f32) -> f32 {
+    if v.is_finite() { v } else { 0.0 }
+}
+
+fn sanitize_scale(v: f32) -> f32 {
+    if v.is_finite() && v != 0.0 { v } else { 1.0 }
+}
+
+fn sanitize_frame_ms(ms: f32) -> f32 {
+    if ms.is_finite() && ms > 0.0 { ms.min(500.0) } else { 16.667 }
 }
 
 /// A title resource's host copy, made readable as a draw's shader view is
@@ -1576,6 +1588,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 depth,
                 vectors,
                 exposure,
+                reactive,
                 output: out,
                 jitter,
                 vectors_scale: scale,
@@ -1831,7 +1844,7 @@ pub(crate) fn report(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{perf_quality, sanitize_pre_exposure};
+    use super::{perf_quality, sanitize_frame_ms, sanitize_jitter, sanitize_pre_exposure, sanitize_scale};
 
     #[test]
     fn sanitize_pre_exposure_guards_non_finite_and_non_positive() {
@@ -1844,6 +1857,19 @@ mod tests {
         assert_eq!(sanitize_pre_exposure(f32::MIN_POSITIVE), f32::MIN_POSITIVE);
         assert_eq!(sanitize_pre_exposure(0.25), 0.25);
         assert_eq!(sanitize_pre_exposure(4.0), 4.0);
+    }
+
+    #[test]
+    fn sanitize_eval_timing_jitter_and_scale_guards_non_finite() {
+        assert_eq!(sanitize_jitter(f32::NAN), 0.0);
+        assert_eq!(sanitize_jitter(-0.25), -0.25);
+        assert_eq!(sanitize_scale(0.0), 1.0);
+        assert_eq!(sanitize_scale(f32::INFINITY), 1.0);
+        assert_eq!(sanitize_scale(-1.0), -1.0);
+        assert_eq!(sanitize_frame_ms(0.0), 16.667);
+        assert_eq!(sanitize_frame_ms(f32::NAN), 16.667);
+        assert_eq!(sanitize_frame_ms(1200.0), 500.0);
+        assert_eq!(sanitize_frame_ms(8.33), 8.33);
     }
 
     /// Each mode's render width on the title's grid, at the common output

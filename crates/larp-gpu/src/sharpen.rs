@@ -273,7 +273,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float3 outRGB = (lobe * (b + d + f + h) + e) * rcp(4.0 * lobe + 1.0);
 #endif
 
-    g_dst[pos] = float4(from_work(outRGB, max_lin), center.a);
+    g_dst[pos] = float4(from_work(outRGB, max_lin), isfinite(center.a) ? center.a : 1.0);
 }
 "#;
 

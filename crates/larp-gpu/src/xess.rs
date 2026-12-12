@@ -465,6 +465,7 @@ pub(crate) struct Dispatch {
     pub depth: This,
     pub vectors: This,
     pub exposure: This,
+    pub reactive: This,
     pub output: This,
     pub jitter: [f32; 2],
     pub vectors_scale: [f32; 2],
@@ -532,6 +533,7 @@ pub(crate) fn dispatch(
         return Err(());
     };
     let exposure = crate::dlss::input_resource(list, d.exposure);
+    let reactive = crate::dlss::input_resource(list, d.reactive);
     let mut s = runtime.state.lock().unwrap_or_else(|e| e.into_inner());
     let flags = match s.initialised {
         Some(flags) => flags,
@@ -575,8 +577,8 @@ pub(crate) fn dispatch(
         }
     };
     let scale = [
-        if d.vectors_scale[0] == 0.0 { 1.0 } else { d.vectors_scale[0] },
-        if d.vectors_scale[1] == 0.0 { 1.0 } else { d.vectors_scale[1] },
+        if !d.vectors_scale[0].is_finite() || d.vectors_scale[0] == 0.0 { 1.0 } else { d.vectors_scale[0] },
+        if !d.vectors_scale[1].is_finite() || d.vectors_scale[1] == 0.0 { 1.0 } else { d.vectors_scale[1] },
     ];
     if s.velocity_scale != scale {
         // SAFETY: an initialised context.
@@ -590,7 +592,12 @@ pub(crate) fn dispatch(
         unsafe { (api.exposure_multiplier)(runtime.handle, multiplier) };
         s.exposure_multiplier = multiplier;
     }
-    let jitter = if negate_jitter() { [-d.jitter[0], -d.jitter[1]] } else { d.jitter };
+    let sanitize_jitter = |j: f32| if j.is_finite() { j } else { 0.0 };
+    let jitter = if negate_jitter() {
+        [-sanitize_jitter(d.jitter[0]), -sanitize_jitter(d.jitter[1])]
+    } else {
+        [sanitize_jitter(d.jitter[0]), sanitize_jitter(d.jitter[1])]
+    };
     let exposure_texture = if flags & EXPOSURE_SCALE_TEXTURE != 0 {
         match exposure {
             Some(e) => e.as_raw(),
@@ -614,7 +621,7 @@ pub(crate) fn dispatch(
         velocity: vectors.as_raw(),
         depth: depth.as_raw(),
         exposure_scale: exposure_texture,
-        responsive_mask: std::ptr::null_mut(),
+        responsive_mask: reactive.map_or(std::ptr::null_mut(), Interface::as_raw),
         output: output.as_raw(),
         jitter,
         exposure: 1.0,

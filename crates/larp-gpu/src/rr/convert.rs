@@ -110,8 +110,10 @@ float3 EnvBRDFApprox2(float3 SpecularColor, float alpha, float NoV) {
     float3x3 M2 = float3x3(1.f, 2.92338f, 59.4188f, 20.3225f, -27.0302f, 222.592f, 121.563f, 626.13f, 316.627f);
     float2x2 M3 = float2x2(0.0365463f, 3.32707f, 9.0632f, -9.04756f);
     float3x3 M4 = float3x3(1.f, 3.59685f, -1.36772f, 9.04401f, -16.3174f, 9.22949f, 5.56589f, 19.7886f, -20.2123f);
-    float bias = dot(mul(M1, X.xy), Y.xy) * rcp(dot(mul(M2, X.xyw), Y.xyw));
-    float scale = dot(mul(M3, X.xy), Y.xy) * rcp(dot(mul(M4, X.xzw), Y.xyw));
+    float d1 = dot(mul(M2, X.xyw), Y.xyw);
+    float d2 = dot(mul(M4, X.xzw), Y.xyw);
+    float bias = (abs(d1) >= 1e-6) ? (dot(mul(M1, X.xy), Y.xy) * rcp(d1)) : 0.0;
+    float scale = (abs(d2) >= 1e-6) ? (dot(mul(M3, X.xy), Y.xy) * rcp(d2)) : 0.0;
     bias *= saturate(SpecularColor.g * 50);
     return mad(SpecularColor, max(0, scale), max(0, bias));
 }
@@ -125,7 +127,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     if ((flags & 1u) != 0u) {
         uint2 hit_size;
         hit_in.GetDimensions(hit_size.x, hit_size.y);
-        hit_out[id.xy] = hit_in[min(id.xy * hit_size / uint2(width, height), hit_size - 1)];
+        float h = hit_in[min(id.xy * hit_size / uint2(width, height), hit_size - 1)];
+        hit_out[id.xy] = (isfinite(h) && h > 0.0) ? min(h, 65000.0) : 0.0;
     }
     if ((flags & 2u) != 0u) {
         float3 c = color_in[id.xy].rgb;
@@ -134,8 +137,11 @@ void main(uint3 id : SV_DispatchThreadID) {
         reactive_out[id.xy] = saturate((luma - 4.0) / 12.0) * 0.85;
     }
     float4 normal_texel = normals_in[id.xy];
+    normal_texel = all(isfinite(normal_texel)) ? normal_texel : float4(0.0, 0.0, 0.0, 0.0);
     float3 albedo = albedo_in[id.xy].rgb;
+    albedo = all(isfinite(albedo)) ? clamp(albedo, 0.0, 1.0) : float3(0.0, 0.0, 0.0);
     float3 specular = specular_in[id.xy].rgb;
+    specular = all(isfinite(specular)) ? clamp(specular, 0.0, 1.0) : float3(0.0, 0.0, 0.0);
     if (!any(normal_texel.rgb) && !any(albedo) && !any(specular)) {
         albedo_out[id.xy] = float4(UNWRITTEN, UNWRITTEN, UNWRITTEN, 1.0);
         specular_out[id.xy] = float4(0.0, 0.0, 0.0, 1.0);
@@ -149,7 +155,8 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
     float length_squared = dot(n, n);
     n = length_squared > 1e-12 ? n * rsqrt(length_squared) : float3(0.0, 0.0, 1.0);
-    float roughness = saturate(rough_in[id.xy][ROUGH_CHANNEL]);
+    float rough_raw = rough_in[id.xy][ROUGH_CHANNEL];
+    float roughness = isfinite(rough_raw) ? saturate(rough_raw) : 0.5;
 #if GLOSS
     roughness = 1.0 - roughness;
 #endif

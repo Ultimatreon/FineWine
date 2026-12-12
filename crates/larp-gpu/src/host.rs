@@ -14885,7 +14885,15 @@ impl Host {
                     crate::xefg::before_present();
                 }
                 let (sync_interval, flags) = present_params();
-                let hr = p.swap_chain.Present(sync_interval, flags);
+                let mut hr = p.swap_chain.Present(sync_interval, flags);
+                if hr.0 < 0
+                    && sync_interval == 0
+                    && flags == DXGI_PRESENT_ALLOW_TEARING
+                    && hr != windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED
+                    && hr != windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_RESET
+                {
+                    hr = p.swap_chain.Present(0, DXGI_PRESENT(0));
+                }
                 p.waitable_armed = p.waitable.is_some() && hr == windows::Win32::Foundation::S_OK;
                 presented(hr);
                 if xefg {

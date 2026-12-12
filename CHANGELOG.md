@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.1 — Security, Shader & Upscaler Stability Fixes
+
+- **DLSS Ray Reconstruction G-Buffer NaN & Dark-Blotch Guard (`crates/larp-gpu/src/rr/convert.rs`):**
+  - Added `isfinite` + `[0, 1]` / non-negative bounds on `albedo_in`, `specular_in`, `normal_texel`, `rough_in`, and `hit_in`, plus safe non-zero denominators (`abs(d) >= 1e-6`) inside `EnvBRDFApprox2` so bad reflection/volumetric texels cannot propagate NaN squares or fireflies through Ray Reconstruction.
+- **FSR 3.1/4, DLSS & XeSS Black-Flash / Ghosting Fixes (`crates/larp-gpu/src/fsr.rs`, `xess.rs`, `dlss.rs`, `sharpen.rs`):**
+  - Sanitized `pre_exposure`, `frame_ms`, `jitter`, and `vectors_scale` across FSR, DLSS, and XeSS dispatches (preventing `0`/negative/`NaN` pre-exposure black screens or frame-time divide-by-zero glitches across scene cuts and fog transitions).
+  - Wired the title's reactive/transparency mask into XeSS `ExecuteParams::responsive_mask` to cut smearing behind smoke, water spray, exhaust, and volumetric fog edges, and guarded alpha output against `NaN`/`Inf` in RCAS/CAS sharpening (`sharpen.rs`).
+- **Zero-Drop Tearline / VRR `Present` Fallback & Theme Manifest Stability (`crates/larp-gpu/src/host.rs`, `pipeline/manifest.rs`):**
+  - Retries `IDXGISwapChain::Present(0, 0)` cleanly whenever `DXGI_PRESENT_ALLOW_TEARING` returns a transient compositor error during window drags or multi-monitor overlaps, preventing skipped/shuttered frames.
+  - Added `LARP_OVERLAY_THEME` and `LARP_DLSS_PRESET` to `manifest.rs::RUNTIME_ONLY` so changing UI color presets or DLSS presets never invalidates the warm pipeline manifest.
+- **Stripped Upstream `git.gtahub.st/skuza/vodka` Self-Updater Fallback (`launcher/src-tauri/src/updater.rs`):**
+  - Removed the `git.gtahub.st` external mirror fallback and `vodka-win64.zip` asset acceptance so automatic updates exclusively query and verify `Ultimatreon/FineWine` releases on GitHub (`api.github.com` / `github.com` / GitHub release CDN) with mandatory `SHA256SUMS.txt` verification.
+  - Updated self-updater binary relaunch target to `finewine-launcher.exe` and cleaned up legacy `larp.exe` / `vodka.exe` artifacts when `finewine.exe` is installed.
+
 ## 0.6.0 — FineWine · Leonida Edition (1% Low Pacing, Multi-Hour Session Stability & Custom Iconography)
 
 ### 1% Low Pacing & Long-Session Stability

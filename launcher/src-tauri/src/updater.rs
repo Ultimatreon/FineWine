@@ -54,34 +54,29 @@ pub fn resolve_repo(override_repo: Option<&str>) -> String {
     REPO.to_owned()
 }
 
-/// Where releases are published. GitHub is asked first; the mirror on
-/// git.gtahub.st (Forgejo, same release JSON shape) is used when GitHub
-/// cannot be reached or its download fails (only when tracking upstream REPO).
+/// Releases are fetched exclusively from GitHub Releases (`Ultimatreon/FineWine`
+/// or an explicit user-configured GitHub `owner/repo` override).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     GitHub,
-    Mirror,
 }
 
 impl Source {
     fn name(self) -> &'static str {
         match self {
             Source::GitHub => "GitHub",
-            Source::Mirror => "git.gtahub.st",
         }
     }
 
     fn latest_api(self, repo: &str) -> String {
         match self {
             Source::GitHub => format!("https://api.github.com/repos/{repo}/releases/latest"),
-            Source::Mirror => "https://git.gtahub.st/api/v1/repos/skuza/vodka/releases/latest".to_owned(),
         }
     }
 
     fn latest_page(self, repo: &str) -> String {
         match self {
             Source::GitHub => format!("https://github.com/{repo}/releases/latest"),
-            Source::Mirror => "https://git.gtahub.st/skuza/vodka/releases/latest".to_owned(),
         }
     }
 }
@@ -90,7 +85,6 @@ pub const ASSET_NAMES: &[&str] = &[
     "finewine-win64.zip",
     "FineWine-win64.zip",
     "finewine-leonida-win64.zip",
-    "vodka-win64.zip",
 ];
 pub const CHECKSUMS_NAME: &str = "SHA256SUMS.txt";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -110,7 +104,7 @@ pub struct UpdateInfo {
     pub asset_url: Option<String>,
     pub asset_size: Option<u64>,
     pub checksums_url: Option<String>,
-    /// Which release host this came from ("GitHub" or "git.gtahub.st").
+    /// Release host ("GitHub").
     pub source: String,
 }
 
@@ -238,7 +232,6 @@ fn allowed_update_url(url: &str) -> bool {
             | "objects.githubusercontent.com"
             | "release-assets.githubusercontent.com"
             | "uploads.github.com"
-            | "git.gtahub.st"
     )
 }
 
@@ -272,18 +265,12 @@ fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// The latest release, from GitHub or, when GitHub fails for upstream, from the mirror.
+/// Checks GitHub Releases for the latest FineWine release.
 pub fn check_with_repo(repo_override: Option<&str>) -> Result<UpdateInfo> {
     let repo = resolve_repo(repo_override);
-    match check_source(Source::GitHub, &repo) {
-        Ok(info) => Ok(info),
-        Err(github) if repo == REPO => check_source(Source::Mirror, &repo).map_err(|mirror| {
-            anyhow!("Could not check for updates. GitHub: {github:#}. git.gtahub.st: {mirror:#}")
-        }),
-        Err(github) => Err(anyhow!(
-            "Could not check GitHub ({repo}) for FineWine updates: {github:#}"
-        )),
-    }
+    check_source(Source::GitHub, &repo).map_err(|github| {
+        anyhow!("Could not check GitHub ({repo}) for FineWine updates: {github:#}")
+    })
 }
 
 #[allow(dead_code)]
@@ -680,7 +667,6 @@ pub fn install_and_restart_with_repo(
     core_exe: &Path,
     repo_override: Option<&str>,
 ) -> Result<UpdateInfo> {
-    let repo = resolve_repo(repo_override);
     let info = check_with_repo(repo_override)?;
     if !info.update_available {
         bail!("FineWine v{} is already up to date", info.current_version);
@@ -701,23 +687,7 @@ pub fn install_and_restart_with_repo(
     };
 
     let client = http_client(Duration::from_secs(300))?;
-    let temp = match download_verified_zip(app, &client, &info, &install_dir) {
-        Ok(temp) => temp,
-        // GitHub answered the check but the download failed: take the same
-        // version from the mirror when tracking upstream REPO.
-        Err(github) if info.source == Source::GitHub.name() && repo == REPO => {
-            let mirror = check_source(Source::Mirror, &repo).map_err(|e| {
-                anyhow!("Download from GitHub failed ({github:#}); the mirror could not be reached either ({e:#})")
-            })?;
-            ensure!(
-                mirror.latest_version == info.latest_version,
-                "Download from GitHub failed ({github:#}); the mirror does not have v{} yet",
-                info.latest_version
-            );
-            download_verified_zip(app, &client, &mirror, &install_dir)?
-        }
-        Err(error) => return Err(error),
-    };
+    let temp = download_verified_zip(app, &client, &info, &install_dir)?;
 
     emit_progress(
         app,
@@ -737,17 +707,21 @@ pub fn install_and_restart_with_repo(
                 let _ = cfg.save(base);
             }
         }
-        // Best-effort cleanup of stale larp.exe when vodka.exe is now installed alongside it.
-        let legacy = install_dir.join("larp.exe");
-        if legacy.is_file() && install_dir.join("vodka.exe").is_file() {
-            let _ = fs::remove_file(&legacy);
+        // Best-effort cleanup of stale legacy binaries when finewine.exe is installed alongside them.
+        if install_dir.join("finewine.exe").is_file() {
+            for legacy_name in ["larp.exe", "vodka.exe"] {
+                let legacy = install_dir.join(legacy_name);
+                if legacy.is_file() {
+                    let _ = fs::remove_file(&legacy);
+                }
+            }
         }
     }
 
     let mut relaunch_target = current_exe.clone();
     if let Some(new_launcher) = launcher_bytes {
         self_replace_executable(&current_exe, &new_launcher)?;
-        let canonical_launcher = install_dir.join("vodka-launcher.exe");
+        let canonical_launcher = install_dir.join("finewine-launcher.exe");
         if canonical_launcher != current_exe {
             let _ = write_atomic_file(&canonical_launcher, &new_launcher);
             relaunch_target = canonical_launcher;
@@ -841,27 +815,16 @@ mod tests {
     #[test]
     fn allowed_github_hosts_rejects_untrusted_urls() {
         assert!(allowed_update_url(
-            "https://github.com/Ultimatreon/FineWine/releases/download/v0.5.5/finewine-win64.zip"
+            "https://github.com/Ultimatreon/FineWine/releases/download/v0.6.0/finewine-win64.zip"
         ));
         assert!(allowed_update_url(
             "https://objects.githubusercontent.com/abc/finewine-win64.zip"
         ));
         assert!(!allowed_update_url("http://github.com/Ultimatreon/FineWine"));
-        assert!(allowed_update_url(
+        assert!(!allowed_update_url(
             "https://git.gtahub.st/attachments/0b5a598c-ceb8-453a-b96b-795148bcf850"
         ));
         assert!(!allowed_update_url("https://git.gtahub.st.evil.example/x.zip"));
         assert!(!allowed_update_url("https://evil.example.com/finewine-win64.zip"));
-    }
-
-    /// Network: `cargo test -- --ignored mirror_release_is_usable`.
-    #[test]
-    #[ignore]
-    fn mirror_release_is_usable() {
-        let info = check_source(Source::Mirror, REPO).expect("mirror answers");
-        assert_eq!(info.source, "git.gtahub.st");
-        assert!(info.asset_url.as_deref().is_some_and(allowed_update_url));
-        assert!(info.checksums_url.as_deref().is_some_and(allowed_update_url));
-        println!("mirror latest v{} {:?}", info.latest_version, info.asset_url);
     }
 }

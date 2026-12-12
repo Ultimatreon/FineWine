@@ -2028,7 +2028,7 @@ function renderAppearanceSection(): string {
           </div>
           <div class="setting-control-cell wide">
             <input type="text" id="updater-repo" class="text-input" data-updater-repo="1"
-              value="${esc(config.updaterRepo ?? '')}" placeholder="skuza-oss/vodka (or yourname/finewine-leonida)">
+              value="${esc(config.updaterRepo ?? '')}" placeholder="Ultimatreon/FineWine">
           </div>
         </div>
         <div class="setting-row">
@@ -4230,7 +4230,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
 }
 
 /* ============================================================================
- * Auto-Updater (GitHub Releases, git.gtahub.st mirror)
+ * Auto-Updater (GitHub Releases only)
  * ============================================================================ */
 
 function drawUpdateUi(): void {

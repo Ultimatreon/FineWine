@@ -326,6 +326,27 @@ fn once_failed(what: &str, result: u32) {
     }
 }
 
+fn sanitize_dispatch(d: &mut DispatchUpscale) {
+    if !d.pre_exposure.is_finite() || d.pre_exposure <= 0.0 {
+        d.pre_exposure = 1.0;
+    }
+    if !d.frame_ms.is_finite() || d.frame_ms <= 0.0 {
+        d.frame_ms = 16.667;
+    } else if d.frame_ms > 500.0 {
+        d.frame_ms = 500.0;
+    }
+    for j in &mut d.jitter {
+        if !j.is_finite() {
+            *j = 0.0;
+        }
+    }
+    for s in &mut d.vectors_scale {
+        if !s.is_finite() || *s == 0.0 {
+            *s = 1.0;
+        }
+    }
+}
+
 /// `ffxDispatch` on an FSR context: the title's description recorded by the
 /// runtime into the title's host list where the dispatch stands, with the
 /// host list and host resources in place of the title's (each described as
@@ -378,6 +399,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             let sharpness = crate::sharpen::strength();
             d.sharpen = u8::from(sharpness > 0.0);
             d.sharpness = sharpness;
+            sanitize_dispatch(&mut d);
             let mut context = runtime.context.lock().unwrap_or_else(|e| e.into_inner());
             // SAFETY: the runtime's context, an open host list and live
             // host resources.
@@ -448,4 +470,29 @@ pub(crate) fn report(frames: f64) -> String {
         DESTROYED.load(Relaxed),
         REFUSED.load(Relaxed),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_dispatch_fixes_bad_exposure_timing_jitter_and_scale() {
+        let mut d: DispatchUpscale = unsafe { std::mem::zeroed() };
+        d.pre_exposure = 0.0;
+        d.frame_ms = f32::NAN;
+        d.jitter = [f32::INFINITY, -0.25];
+        d.vectors_scale = [0.0, f32::NEG_INFINITY];
+        sanitize_dispatch(&mut d);
+        assert_eq!(d.pre_exposure, 1.0);
+        assert_eq!(d.frame_ms, 16.667);
+        assert_eq!(d.jitter, [0.0, -0.25]);
+        assert_eq!(d.vectors_scale, [1.0, 1.0]);
+
+        d.pre_exposure = 2.0;
+        d.frame_ms = 2000.0;
+        sanitize_dispatch(&mut d);
+        assert_eq!(d.pre_exposure, 2.0);
+        assert_eq!(d.frame_ms, 500.0);
+    }
 }
