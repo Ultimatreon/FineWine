@@ -2793,6 +2793,18 @@ fn lane_constant_masks(st: &Structured) -> bool {
 /// [`set_host_max_wave`].
 static HOST_MAX_WAVE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static HOST_NVIDIA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HOST_STRICT_DXIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Disables LLVM `fast` (`0x1f`) flags and non-strict float/rsqrt rewrites on
+/// AMD/non-NVIDIA compilers unless opted back in via `LARP_AMD_FAST_FP=1`.
+pub fn set_host_strict_dxil(on: bool) {
+    HOST_STRICT_DXIL.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether non-NVIDIA strict DXIL mode is active ([`set_host_strict_dxil`]).
+pub fn host_strict_dxil() -> bool {
+    HOST_STRICT_DXIL.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// Tells the translator that the host GPU is NVIDIA (enables opt-in bit-exact NVIDIA
 /// float forms ported from longroad 630bdb4 / VIctory-RTX 7ef45ba4 / foxhound).

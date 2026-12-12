@@ -387,6 +387,10 @@ pub(crate) fn load_mfg_unlocker() {
     static LOAD: std::sync::Once = std::sync::Once::new();
     LOAD.call_once(|| {
         let Some(path) = std::env::var_os("LARP_MFG_UNLOCKER").filter(|p| !p.is_empty()) else { return };
+        if crate::host::amd_mode_pref() == Some(true) || !crate::host::preferred_adapter_is_nvidia() {
+            tracing::info!("MFG Unlocker: skipped on non-NVIDIA / AMD-mode adapter");
+            return;
+        }
         if dlss_int8_wanted() && dlss_int8_fg() {
             tracing::info!(
                 "MFG Unlocker: not loaded; DLSS INT8 provides frame generation (the two crash together; LARP_DLSS_INT8_FG)"

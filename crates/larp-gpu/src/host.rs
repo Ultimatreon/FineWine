@@ -1748,6 +1748,13 @@ fn pick_high_performance_adapter() -> Option<IDXGIAdapter1> {
     None
 }
 
+pub(crate) fn preferred_adapter_is_nvidia() -> bool {
+    pick_high_performance_adapter()
+        .as_ref()
+        .and_then(|a| unsafe { a.GetDesc1() }.ok())
+        .is_none_or(|d| d.VendorId == 0x10de)
+}
+
 fn create() -> windows::core::Result<Host> {
     // Before the device: vkd3d-proton reads its options when it is made.
     crate::pipeline::prepare_host();
@@ -1845,8 +1852,24 @@ fn create() -> windows::core::Result<Host> {
             .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, (&raw mut o1).cast(), size_of_val(&o1) as u32)
             .is_ok()
         {
-            tracing::info!(min = o1.WaveLaneCountMin, max = o1.WaveLaneCountMax, "host device: wave lanes");
-            larp_shader::emit::set_host_max_wave(o1.WaveLaneCountMax);
+            let mut max_wave = o1.WaveLaneCountMax;
+            let wave_pref = std::env::var("LARP_HOST_WAVE").unwrap_or_default();
+            match wave_pref.trim().to_ascii_lowercase().as_str() {
+                "32" if o1.WaveLaneCountMin <= 32 => max_wave = 32,
+                "64" if o1.WaveLaneCountMax >= 64 => max_wave = 64,
+                _ if amd && o1.WaveLaneCountMin <= 32 => {
+                    // AMD RDNA 2/3 supports native Wave32 cleanly; bypasses amdxc64.dll+0xd5aab0 Wave64 compute compiler crashes.
+                    max_wave = 32;
+                }
+                _ => {}
+            }
+            tracing::info!(
+                min = o1.WaveLaneCountMin,
+                max = o1.WaveLaneCountMax,
+                selected = max_wave,
+                "host device: wave lanes"
+            );
+            larp_shader::emit::set_host_max_wave(max_wave);
         }
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
@@ -1893,6 +1916,11 @@ fn create() -> windows::core::Result<Host> {
             );
         }
         larp_shader::emit::set_host_nvidia(nvidia);
+        let strict_dxil = amd && std::env::var_os("LARP_AMD_FAST_FP").is_none();
+        larp_shader::emit::set_host_strict_dxil(strict_dxil);
+        if strict_dxil {
+            tracing::info!("AMD strict DXIL mode active (LLVM fast-fp flags and rsqrt rewrites skipped for amdxc64 stability; LARP_AMD_FAST_FP=1 overrides)");
+        }
         if nvidia && larp_shader::emit::host_float_bits() != 0 {
             tracing::info!(
                 bits = larp_shader::emit::host_float_bits(),

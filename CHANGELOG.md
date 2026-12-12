@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.4 — AMD RX 6000/7000/8000 Wave32 + Strict DXIL Compiler Fix (`amdxc64.dll+0xd5aab0`)
+
+- **AMD Native Wave32 Lowering & Strict DXIL Mode (`crates/larp-gpu/src/host.rs`, `larp-shader`):**
+  - Automatically defaults AMD RDNA GPUs (`WaveLaneCountMin <= 32`) to **Wave32** lowering (`set_host_max_wave(32)`, overrideable via `LARP_HOST_WAVE=64`) and skips LLVM `0x1f` fast-math flags + non-strict `Rsqrt`/`FMad` contraction (`set_host_strict_dxil(true)`, overrideable via `LARP_AMD_FAST_FP=1`) to eliminate `amdxc64.dll+0xd5aab0` compute pipeline compiler crashes (`0xC0000005` in `CreateComputePipelineState`).
+  - Hashed `host_strict_dxil()` alongside `host_uses_wave32()` and `LARP_AMD_FAST_FP` / `LARP_HOST_WAVE` in `shader_cache.rs` and `manifest.rs`.
+- **Skip NVIDIA MFG Unlocker on Non-NVIDIA Adapters (`crates/larp-gpu/src/streamline.rs`, `host.rs`):**
+  - Prevented `load_mfg_unlocker()` from loading `MFGUnlocker.dll` onto AMD or Intel GPUs even when Streamline files are present in the runtime directory.
+
 ## 0.6.3 — AMD Shader Compiler Cache Auto-Versioning & One-Click Cache Clear
 
 - **Windows GPU & Driver-Versioned Pipeline Blobs (`crates/larp-gpu/src/device_guard.rs`, `pipeline/blobs.rs`):**

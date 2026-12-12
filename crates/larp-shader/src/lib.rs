@@ -98,8 +98,10 @@ pub fn sources() -> &'static [&'static str] {
 /// `shader_cache` takes them from the settings and keys only the programs they change
 /// ([`emit::with_postfx_strips`]).
 pub const SWITCHES: &[&str] = &[
+    "LARP_AMD_FAST_FP",
     "LARP_CLASSIFIER_UINT",
     "LARP_F16_NATIVE",
+    "LARP_HOST_WAVE",
     "LARP_INTERP_HIGH_HALF",
     "LARP_LOOP_REPORT",
     "LARP_MESH_EDGE_FLAGS",
