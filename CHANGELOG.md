@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.3 — AMD Shader Compiler Cache Auto-Versioning & One-Click Cache Clear
+
+- **Windows GPU & Driver-Versioned Pipeline Blobs (`crates/larp-gpu/src/device_guard.rs`, `pipeline/blobs.rs`):**
+  - Tagged Windows PSO blob folders by PCI vendor/device ID and DXGI UMD driver version (`blobs-win-<vendor>-<device>-<umd>`), automatically removing stale `blobs` folders from older GPU drivers so updating AMD Adrenalin / NVIDIA / Intel drivers never feeds incompatible `CachedPSO` blobs to `amdxc64.dll` or `nvwgf2umx.dll`.
+- **16 GB AMD Compiler Concurrency Guard (`crates/larp-gpu/src/pipeline/make.rs`):**
+  - Bounded default startup hold workers to `4` on AMD GPUs paired with `<= 16 GiB` RAM (unless overridden via `LARP_PIPELINE_WORKERS`) to reduce concurrent `amdxc64.dll` commit spikes.
+- **One-Click Clear Shader Cache & Exact Crash Path Guidance (`launcher/`):**
+  - Added **Clear Cache** in **Settings → Game & Launcher → Paths & Driver Profile** clearing FineWine's shader/PSO cache plus Windows `%LOCALAPPDATA%\AMD\DxCache`, `DxcCache`, and `D3DSCache`, and updated `amdxc64.dll` crash guidance (`process.rs`) with exact paths and Windows pagefile recovery steps.
+
 ## 0.6.2 — Standalone Cross-GPU Stability, Shader/RT Anti-Glitch & Fast Pipeline Load
 
 - **Cross-Vendor Hardware Capability Guard (`crates/larp-gpu/src/device_guard.rs`, `host.rs`):**

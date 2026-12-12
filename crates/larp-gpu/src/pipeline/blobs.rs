@@ -75,6 +75,24 @@ pub(crate) fn dir() -> Option<&'static PathBuf> {
 /// the process, which the host takes no other run's pipelines with
 /// (`crate::pix`), and under vkd3d-proton one for each host the blobs are
 /// made for ([`vkd3d_host`]).
+fn windows_host_entries(dir: &Path) -> PathBuf {
+    let Some(profile) = crate::device_guard::current().filter(|p| p.umd_version != 0) else {
+        return dir.join("blobs");
+    };
+    let folder = crate::device_guard::windows_blob_tag(profile);
+    if let Ok(read) = std::fs::read_dir(dir) {
+        for entry in read.flatten() {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            if (s == "blobs" || s.starts_with("blobs-win-")) && s != folder && entry.path().is_dir() {
+                tracing::info!(stale = %s, active = %folder, "pipeline blobs: removing stale PSO blobs from previous GPU driver");
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    dir.join(folder)
+}
+
 fn entries() -> Option<&'static Path> {
     static ENTRIES: OnceLock<PathBuf> = OnceLock::new();
     let dir = DIR.get()?;
@@ -86,7 +104,7 @@ fn entries() -> Option<&'static Path> {
                 } else if let Some(host) = vkd3d_host() {
                     dir.join(format!("blobs-{host}"))
                 } else {
-                    dir.join("blobs")
+                    windows_host_entries(dir)
                 }
             })
             .as_path(),

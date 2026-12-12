@@ -1608,7 +1608,15 @@ fn worker_count() -> (usize, usize) {
     };
     let (workers, while_held) = match asked {
         Some(n) => (n, n),
-        None => (default_workers_for(logical, ram_gib), hold_workers_for(logical, ram_gib)),
+        None => {
+            let steady = default_workers_for(logical, ram_gib);
+            let burst = hold_workers_for(logical, ram_gib);
+            let is_amd_16gb = crate::device_guard::current().is_some_and(|p| {
+                matches!(p.vendor, crate::device_guard::Vendor::Amd)
+                    && ram_gib.is_some_and(|gb| gb <= 16)
+            });
+            (steady, if is_amd_16gb { burst.min(4) } else { burst })
+        }
     };
     tracing::info!(workers, while_held, logical, ram_gib = ?ram_gib, "host pipeline workers: started");
     (workers, while_held)

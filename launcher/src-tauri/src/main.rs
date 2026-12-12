@@ -369,6 +369,66 @@ fn open_link(name: String) -> Reply<()> {
 }
 
 #[tauri::command]
+async fn clear_shader_cache(config: Config) -> Reply<String> {
+    let result = async_runtime::spawn_blocking(move || clear_shader_caches(&config))
+        .await
+        .map_err(|error| error.to_string())?;
+    reply(result)
+}
+
+fn sweep_cache_dir(dir: &Path, removed_files: &mut usize, freed_bytes: &mut u64, skipped: &mut usize) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if let Ok(meta) = entry.metadata() {
+            if meta.is_dir() {
+                sweep_cache_dir(&p, removed_files, freed_bytes, skipped);
+                if fs::remove_dir(&p).is_err() {
+                    *skipped += 1;
+                }
+            } else {
+                let len = meta.len();
+                match fs::remove_file(&p) {
+                    Ok(()) => {
+                        *removed_files += 1;
+                        *freed_bytes += len;
+                    }
+                    Err(_) => *skipped += 1,
+                }
+            }
+        }
+    }
+}
+
+fn clear_shader_caches(config: &Config) -> Result<String> {
+    let mut removed_files = 0usize;
+    let mut freed_bytes = 0u64;
+    let mut skipped = 0usize;
+
+    if !config.paths.cache_dir.as_os_str().is_empty() && config.paths.cache_dir.is_dir() {
+        sweep_cache_dir(&config.paths.cache_dir, &mut removed_files, &mut freed_bytes, &mut skipped);
+    }
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        for rel in ["AMD/DxCache", "AMD/DxcCache", "D3DSCache"] {
+            let dir = local_app_data.join(rel);
+            if dir.is_dir() {
+                sweep_cache_dir(&dir, &mut removed_files, &mut freed_bytes, &mut skipped);
+            }
+        }
+    }
+    let freed_mb = freed_bytes as f64 / (1024.0 * 1024.0);
+    if removed_files == 0 && skipped == 0 {
+        return Ok("Shader and driver caches are already clean.".into());
+    }
+    Ok(format!(
+        "Cleared {removed_files} cached files ({freed_mb:.1} MB) across FineWine & AMD/D3D shader caches{}.",
+        if skipped > 0 { format!(" ({skipped} active/locked items skipped)") } else { String::new() }
+    ))
+}
+
+#[tauri::command]
 fn open_logs(state: State<'_, Launcher>) -> Reply<()> {
     reply((|| {
         let logs = state.base.join("logs");
@@ -444,6 +504,7 @@ fn main() {
             import_runtime,
             check_update,
             install_update,
+            clear_shader_cache,
             open_logs,
             open_link,
             pc_checks,
@@ -456,4 +517,26 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("FineWine Launcher failed to start");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sweep_cache_dir_removes_files_and_keeps_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let nested = dir.path().join("blobs-win-1002");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("pso.bin"), vec![1u8; 4096]).unwrap();
+        fs::write(dir.path().join("manifest.bin"), vec![2u8; 512]).unwrap();
+
+        let (mut files, mut bytes, mut skipped) = (0, 0, 0);
+        sweep_cache_dir(dir.path(), &mut files, &mut bytes, &mut skipped);
+        assert!(dir.path().is_dir());
+        assert_eq!(files, 2);
+        assert_eq!(bytes, 4608);
+        assert_eq!(skipped, 0);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
 }

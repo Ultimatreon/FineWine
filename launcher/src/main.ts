@@ -2422,6 +2422,17 @@ function drawSettingsTabContent(): void {
           <div class="setting-row">
             <div class="setting-info">
               <div class="setting-label-row">
+                <span class="setting-label">Clear Shader &amp; Driver Cache</span>
+              </div>
+              <p class="setting-desc">Deletes stale compiled pipeline blobs in FineWine's cache folder plus Windows <code>%LOCALAPPDATA%\AMD\DxCache</code>, <code>DxcCache</code>, and <code>D3DSCache</code> (fixes <code>amdxc64.dll</code> crashes after driver updates).</p>
+            </div>
+            <div class="setting-control-cell">
+              <button type="button" class="btn sm" data-action="clear-shader-cache"${isBusyProcess() ? ' disabled' : ''}>${icons.revert}<span>Clear Cache</span></button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label-row">
                 <span class="setting-label">NVIDIA Driver Shader Profile</span>
               </div>
               <p class="setting-desc">Applies NVIDIA driver profile tweaks via <code>finewine nvprofile</code> (may ask for admin rights).</p>
@@ -4073,6 +4084,16 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'refresh-runtimes':
       await refreshRuntimes()
       break
+    case 'clear-shader-cache': {
+      if (isBusyProcess()) break
+      try {
+        const msg = await invoke<string>('clear_shader_cache', { config })
+        setNotice(msg)
+      } catch (error) {
+        setNotice(String(error), true)
+      }
+      break
+    }
     case 'copy-runtime-dir': {
       const dir = larpRootDir()
       if (!dir) break

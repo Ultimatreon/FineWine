@@ -10,7 +10,8 @@
 use std::sync::OnceLock;
 
 use windows::Win32::Graphics::Direct3D12::*;
-use windows::Win32::Graphics::Dxgi::{DXGI_ADAPTER_DESC1, IDXGIAdapter3};
+use windows::Win32::Graphics::Dxgi::{DXGI_ADAPTER_DESC1, IDXGIAdapter3, IDXGIDevice};
+use windows::core::Interface;
 
 /// GPU hardware vendor classified from PCI Vendor ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +29,15 @@ impl Vendor {
             0x1002 => Self::Amd,
             0x8086 => Self::Intel,
             other => Self::Other(other),
+        }
+    }
+
+    pub(crate) fn raw_id(self) -> u32 {
+        match self {
+            Self::Nvidia => 0x10de,
+            Self::Amd => 0x1002,
+            Self::Intel => 0x8086,
+            Self::Other(id) => id,
         }
     }
 
@@ -60,6 +70,7 @@ pub(crate) struct GpuProfile {
     pub adapter_name: String,
     pub vendor: Vendor,
     pub device_id: u32,
+    pub umd_version: u64,
     pub dedicated_vram_bytes: u64,
     pub shared_system_bytes: u64,
     pub uma: bool,
@@ -190,7 +201,11 @@ fn check_feature<T: Default>(device: &ID3D12Device, feature: D3D12_FEATURE) -> O
     ok.then_some(data)
 }
 
-fn build_profile(device: &ID3D12Device, desc: Option<&DXGI_ADAPTER_DESC1>) -> GpuProfile {
+fn build_profile(
+    device: &ID3D12Device,
+    desc: Option<&DXGI_ADAPTER_DESC1>,
+    umd_version: u64,
+) -> GpuProfile {
     let (adapter_name, vendor, device_id, dedicated_vram_bytes, shared_system_bytes) =
         if let Some(d) = desc {
             let name = String::from_utf16_lossy(&d.Description)
@@ -232,6 +247,7 @@ fn build_profile(device: &ID3D12Device, desc: Option<&DXGI_ADAPTER_DESC1>) -> Gp
         adapter_name,
         vendor,
         device_id,
+        umd_version,
         dedicated_vram_bytes,
         shared_system_bytes,
         uma,
@@ -248,12 +264,25 @@ fn build_profile(device: &ID3D12Device, desc: Option<&DXGI_ADAPTER_DESC1>) -> Gp
     }
 }
 
+/// Deterministic Windows GPU + UMD driver folder tag so PSO blobs never survive across driver updates.
+pub(crate) fn windows_blob_tag(profile: &GpuProfile) -> String {
+    format!(
+        "blobs-win-{:04x}-{:04x}-{:016x}",
+        profile.vendor.raw_id(),
+        profile.device_id,
+        profile.umd_version
+    )
+}
+
 /// Probes the selected D3D12 device once, logs compatibility notes, and caches the profile.
 pub(crate) fn probe(device: &ID3D12Device, adapter: Option<&IDXGIAdapter3>) -> &'static GpuProfile {
     PROBED.get_or_init(|| {
-        // SAFETY: `GetDesc1` reads adapter metadata from a valid `IDXGIAdapter3`.
+        // SAFETY: `GetDesc1` and `CheckInterfaceSupport` query metadata from a valid `IDXGIAdapter3`.
         let desc = adapter.and_then(|a| unsafe { a.GetDesc1() }.ok());
-        let profile = build_profile(device, desc.as_ref());
+        let umd_version = adapter
+            .and_then(|a| unsafe { a.CheckInterfaceSupport(&IDXGIDevice::IID) }.ok())
+            .unwrap_or(0) as u64;
+        let profile = build_profile(device, desc.as_ref(), umd_version);
         let allocs = recommended_free_allocators(profile.tier);
         let logical_cpus = std::thread::available_parallelism().map_or(4, |n| n.get());
         let burst_workers = recommended_startup_workers(logical_cpus, None, profile.tier);
@@ -311,6 +340,7 @@ mod tests {
             adapter_name: name.to_owned(),
             vendor,
             device_id: 0,
+            umd_version: 0x0020_0000_0001_0000,
             dedicated_vram_bytes,
             shared_system_bytes: 8192 << 20,
             uma,
