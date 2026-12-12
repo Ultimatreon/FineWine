@@ -3284,17 +3284,21 @@ impl Module {
                         if let Some(x) = self.f32_value(a).filter(|v| v.is_finite()) {
                             return Some(self.f32(x.clamp(0.0, 1.0).to_bits()));
                         }
-                        if self.unary_float_arg(a, 7).is_some() {
+                        if self.is_unit_interval(a, 2) {
                             return Some(a);
                         }
                         if self.negated_float(a).is_some_and(|na| self.unary_float_arg(na, 6).is_some()) {
                             return Some(self.f32(0));
                         }
                         if let Some(&[inner_op, x, y]) = self.call_args(a, "dx.op.binary.f32")
-                            && self.int_value(inner_op) == Some(35)
+                            && let Some(inner_code) = self.int_value(inner_op)
+                            && matches!(inner_code, 35 | 36)
                         {
-                            for (v, lower) in [(x, y), (y, x)] {
-                                if self.f32_value(lower).is_some_and(|k| k <= 0.0) {
+                            for (v, bound) in [(x, y), (y, x)] {
+                                if self.f32_value(bound).is_some_and(|k| {
+                                    (inner_code == 35 && k <= 0.0)
+                                        || (inner_code == 36 && k >= 1.0)
+                                }) {
                                     self.insts[i as usize].op = Op::Call(f, vec![opcode, v]);
                                     *changed = true;
                                     return None;
@@ -3306,7 +3310,7 @@ impl Module {
                             return Some(self.f32(x.abs().to_bits()));
                         }
                         if self.unary_float_arg(a, 6).is_some()
-                            || self.unary_float_arg(a, 7).is_some()
+                            || self.is_unit_interval(a, 2)
                         {
                             return Some(a);
                         }
@@ -13403,5 +13407,50 @@ mod pr3145_tests {
             matches!(&s.m.insts[id as usize].op, Op::Call(f, args) if s.m.funcs[*f as usize].name == "dx.op.unary.f32" && s.m.int_value(args[0]) == Some(7))
         });
         assert!(!has_sat, "Saturate(-abs(x)) should fold to 0.0");
+    }
+
+    #[test]
+    fn saturate_fmin_upper_and_unit_select_fold() {
+        let mut s = crate::emit::shader::Shader::new(false);
+        let b = s.entry;
+        let ptr_f = s.m.global("in_f", s.t.f32, 3);
+        let ptr_b = s.m.global("in_b", s.t.i1, 3);
+        let x = s.m.load(b, ptr_f);
+        let c = s.m.load(b, ptr_b);
+
+        // Saturate(FMin(x, 1.5)) -> Saturate(x)
+        let f15 = s.m.f32(1.5f32.to_bits());
+        let fmin_x = s.op(b, "binary.f32", Attr::ReadNone, s.t.f32, 36, &[x, f15]);
+        let sat_x = s.op(b, "unary.f32", Attr::ReadNone, s.t.f32, 7, &[fmin_x]);
+
+        // Saturate(select(c, sat_x, 0.25)) -> select(c, sat_x, 0.25)
+        let f025 = s.m.f32(0.25f32.to_bits());
+        let sel = s.m.select(b, c, sat_x, f025);
+        let red_sat = s.op(b, "unary.f32", Attr::ReadNone, s.t.f32, 7, &[sel]);
+        let red_abs = s.op(b, "unary.f32", Attr::ReadNone, s.t.f32, 6, &[red_sat]);
+
+        let out_f = s.m.global("out_f", s.t.f32, 3);
+        s.m.store(b, out_f, red_abs);
+        s.m.terminate(b, Term::Ret);
+
+        s.m.set_fast_fp(true);
+        s.m.optimise(FOLD | DEAD);
+
+        let has_binary = s.m.blocks[b]
+            .body
+            .iter()
+            .any(|&id| matches!(&s.m.insts[id as usize].op, Op::Call(f, _) if s.m.funcs[*f as usize].name == "dx.op.binary.f32"));
+        assert!(!has_binary, "FMin(x, >=1.0) inside Saturate should be stripped");
+        let sat_count = s.m.blocks[b]
+            .body
+            .iter()
+            .filter(|&&id| matches!(&s.m.insts[id as usize].op, Op::Call(f, args) if s.m.funcs[*f as usize].name == "dx.op.unary.f32" && s.m.int_value(args[0]) == Some(7)))
+            .count();
+        assert_eq!(sat_count, 1, "redundant unit-interval Saturate should fold away");
+        let has_abs = s.m.blocks[b]
+            .body
+            .iter()
+            .any(|&id| matches!(&s.m.insts[id as usize].op, Op::Call(f, args) if s.m.funcs[*f as usize].name == "dx.op.unary.f32" && s.m.int_value(args[0]) == Some(6)));
+        assert!(!has_abs, "Abs on unit interval should fold away");
     }
 }

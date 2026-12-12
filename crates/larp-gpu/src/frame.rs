@@ -42,8 +42,85 @@ fn sleep_spin_split(wait: Duration) -> (Duration, Duration) {
     }
 }
 
-/// Hybrid sleep + `SPIN_MARGIN` spin tail wait; returns immediately when
-/// `wait` is zero.
+/// Threshold above which a waitable timer + spin tail is preferable to a pure spin.
+const HIGH_RES_TIMER_GRANULARITY: Duration = Duration::from_micros(250);
+
+struct HighResTimer(windows_sys::Win32::Foundation::HANDLE);
+
+impl Drop for HighResTimer {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: handle was created by `CreateWaitableTimerExW` and is owned solely by this TLS slot.
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+thread_local! {
+    static WAITABLE_TIMER: std::cell::RefCell<Option<HighResTimer>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Sleeps for `coarse` using a thread-local Windows high-resolution waitable timer
+/// (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`) when available, falling back to `std::thread::sleep`.
+fn sleep_coarse(coarse: Duration) {
+    if coarse < HIGH_RES_TIMER_GRANULARITY {
+        return;
+    }
+    let ticks_100ns = (coarse.as_nanos() / 100).min(i64::MAX as u128) as i64;
+    if ticks_100ns <= 0 {
+        return;
+    }
+    let used_hires = WAITABLE_TIMER
+        .try_with(|slot| {
+            use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+            use windows_sys::Win32::System::Threading::{
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, INFINITE,
+                SetWaitableTimer, WaitForSingleObject,
+            };
+            // `TIMER_MODIFY_STATE | SYNCHRONIZE` = 0x0002 | 0x0010_0000 = 0x0010_0002.
+            const TIMER_WAIT_ACCESS: u32 = 0x0010_0002;
+            let mut slot = slot.borrow_mut();
+            let timer = slot.get_or_insert_with(|| {
+                // SAFETY: anonymous manual/auto-reset waitable timer owned by this thread.
+                let mut handle = unsafe {
+                    CreateWaitableTimerExW(
+                        std::ptr::null(),
+                        std::ptr::null(),
+                        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                        TIMER_WAIT_ACCESS,
+                    )
+                };
+                if handle.is_null() {
+                    // Fallback to standard unnamed waitable timer if pre-1803 Windows refuses the flag.
+                    handle = unsafe {
+                        CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), 0, TIMER_WAIT_ACCESS)
+                    };
+                }
+                HighResTimer(handle)
+            });
+            if timer.0.is_null() {
+                return false;
+            }
+            let due = -ticks_100ns;
+            // SAFETY: `timer.0` is valid and `due` is a relative negative 100ns interval.
+            let armed = unsafe {
+                SetWaitableTimer(timer.0, &due, 0, None, std::ptr::null(), 0) != 0
+            };
+            if !armed {
+                return false;
+            }
+            unsafe { WaitForSingleObject(timer.0, INFINITE) == WAIT_OBJECT_0 }
+        })
+        .unwrap_or(false);
+    if !used_hires {
+        std::thread::sleep(coarse);
+    }
+}
+
+/// Hybrid high-resolution waitable timer + `SPIN_MARGIN` spin tail wait; returns
+/// immediately when `wait` is zero.
 fn sleep_then_spin(wait: Duration) {
     if wait.is_zero() {
         return;
@@ -53,7 +130,7 @@ fn sleep_then_spin(wait: Duration) {
     };
     let (coarse, _) = sleep_spin_split(wait);
     if !coarse.is_zero() {
-        std::thread::sleep(coarse);
+        sleep_coarse(coarse);
     }
     while Instant::now() < deadline {
         std::hint::spin_loop();

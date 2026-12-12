@@ -240,11 +240,11 @@ async fn install_update(
     .map_err(|error| error.to_string())?
 }
 
-/// Community links the launcher may open. Only these fixed URLs are accepted.
+/// External links the launcher may open. Only these fixed URLs are accepted.
 const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("finewine-github", "https://github.com/Ultimatreon/FineWine"),
-    ("fluxer", "https://fluxer.gg/KWtkSeP9"),
-    ("kofi", "https://ko-fi.com/skuza"),
+    ("finewine-releases", "https://github.com/Ultimatreon/FineWine/releases"),
+    ("finewine-issues", "https://github.com/Ultimatreon/FineWine/issues"),
     ("larpcity-releases", "https://github.com/larpcity/larp/releases"),
     ("nvidia-driver", "https://www.nvidia.com/en-us/geforce/drivers/"),
 ];

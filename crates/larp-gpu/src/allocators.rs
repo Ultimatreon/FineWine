@@ -112,7 +112,25 @@ fn lock(pooled: &Pooled) -> std::sync::MutexGuard<'_, State> {
 /// Allocators reset, with no list recorded from them, by kind.
 static FREE: Mutex<[Vec<Arc<Pooled>>; 3]> = Mutex::new([Vec::new(), Vec::new(), Vec::new()]);
 
-/// Resets an allocator no lease and no thread holds and keeps it for reuse.
+/// Maximum number of idle reset allocators retained per queue kind (`DIRECT`,
+/// `COPY`, `COMPUTE`) so transient loading/shader spikes release their
+/// high-water D3D12 command heaps during long sessions instead of staying
+/// pinned until exit.
+const FREE_CAP: [usize; 3] = [16, 8, 8];
+
+fn push_with_cap<T>(pool: &mut Vec<T>, item: T, cap: usize) -> Option<T> {
+    if pool.len() >= cap {
+        // Retire the caller's newest excess allocator outside the mutex while
+        // keeping the existing hot pool entries intact.
+        Some(item)
+    } else {
+        pool.push(item);
+        None
+    }
+}
+
+/// Resets an allocator no lease and no thread holds and keeps it for reuse
+/// up to [`FREE_CAP`], dropping overflow outside the lock.
 /// (Nothing else can reach it: no thread takes it, no list is on it.)
 fn free(pooled: Arc<Pooled>) {
     // SAFETY: every list recorded from it since its reset gave its lease
@@ -122,7 +140,11 @@ fn free(pooled: Arc<Pooled>) {
     }
     COUNTS[RESET].fetch_add(1, Relaxed);
     let kind = pooled.kind;
-    FREE.lock().unwrap_or_else(|e| e.into_inner())[kind].push(pooled);
+    let overflow = {
+        let mut pools = FREE.lock().unwrap_or_else(|e| e.into_inner());
+        push_with_cap(&mut pools[kind], pooled, FREE_CAP[kind])
+    };
+    drop(overflow);
 }
 
 /// A thread's allocators for the frame, by kind.
@@ -139,7 +161,7 @@ fn drain_preserving_capacity<T>(items: &mut Vec<T>, mut consume: impl FnMut(T)) 
 
 #[cfg(test)]
 mod tests {
-    use super::drain_preserving_capacity;
+    use super::{FREE_CAP, drain_preserving_capacity, push_with_cap};
 
     #[test]
     fn draining_allocators_keeps_the_per_kind_vector_allocation() {
@@ -155,6 +177,17 @@ mod tests {
         assert!(allocators.is_empty());
         assert_eq!(allocators.as_ptr(), allocation);
         assert_eq!(allocators.capacity(), capacity);
+    }
+
+    #[test]
+    fn allocator_pool_caps_idle_retention_and_retires_overflow() {
+        let mut pool = Vec::new();
+        for id in 0..FREE_CAP[0] {
+            assert_eq!(push_with_cap(&mut pool, id, FREE_CAP[0]), None);
+        }
+        assert_eq!(pool.len(), FREE_CAP[0]);
+        assert_eq!(push_with_cap(&mut pool, 999, FREE_CAP[0]), Some(999));
+        assert_eq!(pool.len(), FREE_CAP[0]);
     }
 }
 

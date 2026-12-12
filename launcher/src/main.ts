@@ -4827,14 +4827,6 @@ function syncShellTranslations(): void {
     const labelEl = document.querySelector<HTMLElement>(`#tab-${item.id} .nav-label`)
     if (labelEl) labelEl.textContent = t(item.label)
   }
-  const fluxerTitle = document.querySelector<HTMLElement>('.rail-link.fluxer strong')
-  if (fluxerTitle) fluxerTitle.textContent = t('Join Fluxer')
-  const fluxerSub = document.querySelector<HTMLElement>('.rail-link.fluxer small')
-  if (fluxerSub) fluxerSub.textContent = t('Upstream community')
-  const kofiTitle = document.querySelector<HTMLElement>('.rail-link.kofi strong')
-  if (kofiTitle) kofiTitle.textContent = t('Support upstream')
-  const kofiSub = document.querySelector<HTMLElement>('.rail-link.kofi small')
-  if (kofiSub) kofiSub.textContent = t('Buy me a Ko-fi')
   const updateLabel = document.querySelector<HTMLElement>('#rail-update-btn .rail-update-label')
   if (updateLabel && !updateInfo?.updateAvailable && !updateInstalling) {
     updateLabel.textContent = t('Check updates')
@@ -4923,8 +4915,11 @@ function mountShell(): void {
           </span>
         </button>
         <div class="fw-footer-links">
-          <button type="button" class="fw-mini-link fluxer" data-action="open-link" data-link="fluxer" title="Open community chat">
-            ${icons.chat}<span>Community</span>
+          <button type="button" class="fw-mini-link" data-action="open-link" data-link="finewine-releases" title="Open FineWine releases">
+            ${icons.download}<span>Releases</span>
+          </button>
+          <button type="button" class="fw-mini-link" data-action="open-link" data-link="finewine-issues" title="Report bugs or request features on GitHub">
+            ${icons.info}<span>Issues</span>
           </button>
           <button type="button" class="fw-mini-link" data-action="open-link" data-link="finewine-github" title="Open FineWine on GitHub">
             ${icons.spark}<span>FineWine GitHub</span>

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.0 — FineWine · Leonida Edition (1% Low Pacing, Multi-Hour Session Stability & Custom Iconography)
+
+### 1% Low Pacing & Long-Session Stability
+- **Windows High-Resolution Frame Pacing Timer (`crates/larp-gpu/src/frame.rs`):**
+  - Replaced `std::thread::sleep` in `sleep_then_spin` with a thread-local Windows `CreateWaitableTimerExW(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)` wait + `1.5 ms` spin tail (cleanly falling back if unavailable), removing ~0.5–2 ms OS wake overshoot on 30/40/60/90/120 FPS caps for tighter 1% low frame pacing.
+- **Bounded Command Allocator Pool (`crates/larp-gpu/src/allocators.rs`):**
+  - Capped idle reset D3D12 command allocators (`16` DIRECT, `8` COPY, `8` COMPUTE) and retired overflow allocators outside `FREE.lock()`, ensuring transient loading/shader-compile bursts release high-water driver command heaps rather than staying pinned for hours.
+- **Additional Non-Strict Shader Simplifications (`crates/larp-shader/src/emit/bitcode/opt.rs`):**
+  - Expanded `Saturate` and `Abs` fast-fp folding across `is_unit_interval` (`Select`/`Phi` unit bounds) and stripped redundant `FMin(x, >= 1.0)` clamps nested inside `Saturate(...)`.
+
+### FineWine Identity & Clean Links
+- **Custom FineWine Application Icon & Brand Emblem:**
+  - Replaced the upstream VODKA `V` `icon.ico`, window favicon, and topbar SVG emblem with FineWine's multi-size (`16–256px`) Leonida coral-gold **"FW"** emblem.
+- **Footer Links Cleanup (`launcher/src/main.ts`, `launcher/src-tauri/src/main.rs`):**
+  - Replaced upstream Fluxer (`Community`) and `Ko-fi` links with **Releases** (`Ultimatreon/FineWine/releases`), **Issues** (`Ultimatreon/FineWine/issues`), and **FineWine GitHub**.
+
 ## 0.5.5 — FineWine · Leonida Edition (APU/UMA, Hybrid CPU, FSR Fallback, HW VRS, Launcher UI) + Warm Pipeline Manifest
 
 > **Forked from [`larp`](https://github.com/larpcity/larp) / [VODKA](https://github.com/skuza-oss/vodka) (GPL-3.0-or-later)** with extended FineWine · Leonida optimizations for unified-memory APUs (e.g. Radeon 860M), 6–8 GB laptops, Ryzen hybrid CPUs, multi-GPU upscaling/frame generation, layered shader overrides, and the custom **FineWine Launcher**.
