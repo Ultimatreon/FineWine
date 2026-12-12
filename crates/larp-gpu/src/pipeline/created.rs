@@ -213,7 +213,9 @@ static DISK: Mutex<Option<Disk>> = Mutex::new(None);
 /// Writes `bodies`, each behind its length, at `whole` of the file at
 /// `path` (behind `tag` in a new file); the file's length then.
 fn append(path: &Path, whole: u64, tag: &[u8; 8], bodies: &[(String, Vec<u8>)]) -> std::io::Result<u64> {
-    let mut out = Vec::new();
+    let cap: usize = usize::from(whole == 0) * tag.len()
+        + bodies.iter().map(|(_, body)| 4 + body.len()).sum::<usize>();
+    let mut out = Vec::with_capacity(cap);
     if whole == 0 {
         out.extend_from_slice(tag);
     }
@@ -295,9 +297,16 @@ pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
     let count = new.len();
     disk.keys.extend(new.into_iter().map(|(key, _)| key));
     if !new_quads.is_empty() {
-        let written = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(QUADS_FILE)).and_then(|mut file| {
-            file.write_all(new_quads.iter().map(|key| format!("{key}\n")).collect::<String>().as_bytes())
-        });
+        let mut buf = Vec::with_capacity(new_quads.iter().map(|k| k.len() + 1).sum());
+        for key in &new_quads {
+            buf.extend_from_slice(key.as_bytes());
+            buf.push(b'\n');
+        }
+        let written = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(QUADS_FILE))
+            .and_then(|mut file| file.write_all(&buf));
         match written {
             Ok(()) => disk.quads.extend(new_quads),
             Err(e) => {
@@ -306,6 +315,8 @@ pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
             }
         }
     }
+    disk.keys.shrink_to_fit();
+    disk.shaders.shrink_to_fit();
     Some(Ok((count, disk.keys.len())))
 }
 

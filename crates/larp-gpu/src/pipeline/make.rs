@@ -1559,6 +1559,8 @@ fn total_ram_gib() -> Option<u64> {
 /// background apps open do not exhaust physical RAM and thrash the pagefile, #239).
 fn memory_cap(ram_gib: Option<u64>) -> usize {
     match ram_gib {
+        Some(gb) if gb <= 8 => 2,
+        Some(gb) if gb <= 12 => 3,
         Some(gb) if gb <= 16 => 4,
         Some(gb) if gb <= 24 => 6,
         Some(gb) if gb <= 32 => 8,
@@ -2065,6 +2067,9 @@ mod tests {
         assert_eq!(default_workers_for(16, Some(15)), 4);
         assert_eq!(hold_workers_for(16, Some(15)), 6);
         assert_eq!(hold_workers_for(8, Some(15)), 4);
+        // 8-12 GB laptops stay bounded so concurrent DXIL/driver heaps never OOM.
+        assert_eq!(default_workers_for(12, Some(8)), 2);
+        assert_eq!(default_workers_for(12, Some(12)), 3);
         // 32 GB, 12-thread PC: capped at 8 workers (both steady and hold) to avoid RAM exhaustion (#239).
         assert_eq!(default_workers_for(12, Some(31)), 8);
         assert_eq!(hold_workers_for(12, Some(31)), 8);

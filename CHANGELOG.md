@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.2 — Standalone Cross-GPU Stability, Shader/RT Anti-Glitch & Fast Pipeline Load
+
+- **Cross-Vendor Hardware Capability Guard (`crates/larp-gpu/src/device_guard.rs`, `host.rs`):**
+  - Added single-shot D3D12 feature tier probing (`ARCHITECTURE1` UMA/coherent/TBR, `OPTIONS1` wave lanes, `OPTIONS3` `CastingFullyTypedFormatSupported`, `OPTIONS5` DXR tier, `OPTIONS6` VRS tier, `OPTIONS7` mesh shaders, `OPTIONS12` enhanced barriers) and VRAM tier classification (`SharedUma`, `Low6GbOrLess`, `Mid8Gb`, `High10Plus`) across NVIDIA, AMD RDNA/APU, Intel Arc, and software fallback adapters.
+- **Sampler & Raytracing Anti-Glitch Hardening (`crates/larp-gpu/src/sampler.rs`, `rt.rs`):**
+  - Sanitized `MinLOD`, `MaxLOD >= MinLOD`, `MipLODBias`, `AddressU/V/W` (`1..=5` with `CLAMP` fallback), and finite/half-range `BorderColor` channels to prevent tile/edge artifact lines from dirty console sampler words.
+  - Replaced non-finite (`NaN`/`Inf`) BLAS triangle `Transform3x4` upload matrices with identity transforms (`sanitize_transform_3x4`), and added `isfinite` guards in `POSITIONS` vertex decoding and `INSTANCES` TLAS staging (disabling corrupt TLAS instance masks safely without shifting instance indices).
+- **Fast Pipeline Load-Up & Save Memory Trimming (`crates/larp-gpu/src/pipeline/created.rs`, `make.rs`):**
+  - Pre-allocated exact contiguous write buffers in `created::append()` and `new_quads` persistence and shrunk excess persistent table capacity after writes; bounded concurrent shader/pipeline workers safely on `8–12 GiB` laptops (`2–3` workers) while preserving `15–16 GiB >= 12T` startup burst throughput.
+- **Launcher Cockpit Upgrade (`launcher/src/main.ts`):**
+  - Added one-click **Import .fwpk** beside **Warm Full Pipeline** directly in the Play cockpit readiness bar, surfaced `Fast Preload` vs `Lazy Compile` status, and cleaned remaining legacy command copy (`finewine nvprofile`).
+
 ## 0.6.1 — Security, Shader & Upscaler Stability Fixes
 
 - **DLSS Ray Reconstruction G-Buffer NaN & Dark-Blotch Guard (`crates/larp-gpu/src/rr/convert.rs`):**

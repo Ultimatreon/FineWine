@@ -1254,24 +1254,30 @@ function renderFsrBannerOnPlay(): string {
 
 function renderPipelineReadinessBar(): string {
   const unavailable = !config.paths.larpExe || !config.paths.gameDir
+  const packUnavailable = !config.paths.larpExe || !config.paths.cacheDir
   const disabled = unavailable || isBusyProcess() || updateInstalling
+  const packDisabled = packUnavailable || isBusyProcess() || updateInstalling
   const profileLabel = config.launch.console === 'series-s' ? 'Xbox Series S' : 'Xbox Series X'
   const asyncLabel = config.launch.asyncCompute ? 'Async Compute ON' : 'Async Compute OFF'
   const vrsOn = settingValue('vrs_enabled') === 'on' || (config.launch.hostVrs && config.launch.hostVrs !== 'off')
   const hostVrsLabel = config.launch.hostVrs && config.launch.hostVrs !== 'off' ? ` · HW VRS ${config.launch.hostVrs.toUpperCase()}` : ''
   const umaLabel = hardware?.isUma ? ' · Unified Memory' : ''
-  const activeReady = config.launch.asyncCompute && vrsOn
+  const lazyLabel = config.launch.lazyPipelines ? ' · Lazy Compile' : ' · Fast Preload'
+  const activeReady = config.launch.asyncCompute && vrsOn && !config.launch.lazyPipelines
   return `
     <div class="mfg-inline-bar">
       <div class="mfg-inline-info">
         <span class="dot ${activeReady ? 'ok' : 'warn'}"></span>
         <span>
           <strong>Pipeline Profile: ${profileLabel}${umaLabel}</strong>
-          <span class="mfg-inline-sub">${asyncLabel}${hostVrsLabel} · Title VRS ${settingValue('vrs_enabled') === 'on' ? 'ON' : 'Default'} · Pre-warm DXIL/DXR caches before launch.</span>
+          <span class="mfg-inline-sub">${asyncLabel}${hostVrsLabel}${lazyLabel} · Pre-warm DXIL/DXR caches or load a portable <code>.fwpk</code> pack before launch.</span>
         </span>
       </div>
       <div class="mfg-inline-actions">
-        <button type="button" class="btn sm" data-process="shaders"${disabled ? ' disabled' : ''}>
+        <button type="button" class="btn sm" data-action="pack-import"${packDisabled ? ' disabled' : ''} title="Import portable .fwpk shader & pipeline pack">
+          ${icons.folder}<span>Import .fwpk</span>
+        </button>
+        <button type="button" class="btn sm primary" data-process="shaders"${disabled ? ' disabled' : ''}>
           <span>Warm Full Pipeline</span>${icons.arrowRight}
         </button>
       </div>
@@ -2418,7 +2424,7 @@ function drawSettingsTabContent(): void {
               <div class="setting-label-row">
                 <span class="setting-label">NVIDIA Driver Shader Profile</span>
               </div>
-              <p class="setting-desc">Applies NVIDIA driver profile tweaks via <code>vodka nvprofile</code> (may ask for admin rights).</p>
+              <p class="setting-desc">Applies NVIDIA driver profile tweaks via <code>finewine nvprofile</code> (may ask for admin rights).</p>
             </div>
             <div class="setting-control-cell">
               <button type="button" class="btn sm" data-process="profile">${icons.spark}<span>Apply NV Profile</span></button>

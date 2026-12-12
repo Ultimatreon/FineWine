@@ -3191,6 +3191,22 @@ fn geometry(
 /// upload memory the jobs that have transforms are taken out (counted: no buffer) and their
 /// structures lose any host structure. In diagnostics builds the title's bytes are read again when the list is submitted, where the mirror read
 /// them before, and compared ([`transforms_checked`]).
+const IDENTITY_3X4: [u32; 12] = [
+    1.0f32.to_bits(), 0, 0, 0,
+    0, 1.0f32.to_bits(), 0, 0,
+    0, 0, 1.0f32.to_bits(), 0,
+];
+
+/// Guards BLAS triangle transforms against NaN/Inf garbage that would poison BVH bounds.
+#[inline]
+fn sanitize_transform_3x4(bytes: [u32; 12]) -> [u32; 12] {
+    if bytes.iter().all(|&w| f32::from_bits(w).is_finite()) {
+        bytes
+    } else {
+        IDENTITY_3X4
+    }
+}
+
 fn place_transforms(l: &HostList, jobs: &mut Vec<Job>) {
     let n: usize = jobs.iter().map(|j| j.transforms.len()).sum();
     if n == 0 {
@@ -3211,9 +3227,10 @@ fn place_transforms(l: &HostList, jobs: &mut Vec<Job>) {
     let mut at = 0u64;
     for job in jobs.iter_mut() {
         for &(g, _, bytes) in &job.transforms {
+            let safe = sanitize_transform_3x4(bytes);
             // SAFETY: `data` maps `48 * n` bytes of upload memory the list holds until it is
             // reset; `at` stays below that.
-            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr().cast::<u8>(), data.add(at as usize), 48) };
+            unsafe { std::ptr::copy_nonoverlapping(safe.as_ptr().cast::<u8>(), data.add(at as usize), 48) };
             job.geometries[g].Anonymous.Triangles.Transform3x4 = gpu + at;
             at += 48;
         }
@@ -4488,10 +4505,17 @@ void main(uint3 id : SV_DispatchThreadID) {
     uint4 head = vb.Load4(bias);
     float3 offset = asfloat(head.xyz);
     float3 scale = asfloat(vb.Load3(bias + 16u));
+    if (!all(isfinite(offset)) || !all(isfinite(scale))) {
+        outb.Store3(12u * v, uint3(0u, 0u, 0u));
+        return;
+    }
     uint2 d = vb.Load2(bias + 32u + stride * v);
     float3 q = float3(float(d.x >> 8), float(((d.y & 0xFFFFu) << 8) | (d.x & 0xFFu)), float(d.y >> 16));
     float3 p = q * scale + offset;
     float3 o = head.w == 0u ? p.zyx : (head.w == 1u ? p.yzx : p);
+    if (!all(isfinite(o))) {
+        o = float3(0.0, 0.0, 0.0);
+    }
     outb.Store3(12u * v, asuint(o));
 }
 ";
@@ -4523,6 +4547,13 @@ void main(uint3 id : SV_DispatchThreadID) {
     uint4 d1 = src.Load4(at + 16u);
     uint4 d2 = src.Load4(at + 32u);
     uint4 d3 = src.Load4(at + 48u);
+    if (any(!isfinite(asfloat(d0))) || any(!isfinite(asfloat(d1))) || any(!isfinite(asfloat(d2)))) {
+        d0 = uint4(asuint(1.0), 0u, 0u, 0u);
+        d1 = uint4(0u, asuint(1.0), 0u, 0u);
+        d2 = uint4(0u, 0u, asuint(1.0), 0u);
+        d3.x &= 0x00FFFFFFu;
+        d3.zw = uint2(0u, 0u);
+    }
     // Of the flags byte only the four D3D12 instance flags: the title's can hold 0xC0.
     d3.y &= 0x0FFFFFFFu;
     uint2 blas = d3.zw;
@@ -5791,5 +5822,44 @@ mod triangles_shader_tests {
         let tlas_sig_11 = geom_signature(true, 11, &[]);
         assert!(update_compatible((true, true, 0x01, tlas_sig_10), true, 0x21, tlas_sig_10));
         assert!(!update_compatible((true, true, 0x01, tlas_sig_10), true, 0x21, tlas_sig_11));
+    }
+
+    #[test]
+    fn sanitize_transform_replaces_non_finite_matrices_with_identity() {
+        let valid = [1.0f32.to_bits(), 0, 0, 10.0f32.to_bits(), 0, 1.0f32.to_bits(), 0, 20.0f32.to_bits(), 0, 0, 1.0f32.to_bits(), 30.0f32.to_bits()];
+        assert_eq!(sanitize_transform_3x4(valid), valid);
+        let mut corrupt = valid;
+        corrupt[3] = f32::NAN.to_bits();
+        assert_eq!(sanitize_transform_3x4(corrupt), IDENTITY_3X4);
+        corrupt[3] = f32::INFINITY.to_bits();
+        assert_eq!(sanitize_transform_3x4(corrupt), IDENTITY_3X4);
+    }
+
+    #[test]
+    fn positions_and_instances_shaders_compile() {
+        for (name, src) in [("POSITIONS", POSITIONS), ("INSTANCES", INSTANCES)] {
+            let mut code = None;
+            let mut errors = None;
+            // SAFETY: null-free static HLSL shader source compiled in-memory.
+            let res = unsafe {
+                windows::Win32::Graphics::Direct3D::Fxc::D3DCompile(
+                    src.as_ptr().cast(),
+                    src.len(),
+                    PCSTR::null(),
+                    None,
+                    None,
+                    s!("main"),
+                    s!("cs_5_1"),
+                    0,
+                    0,
+                    &mut code,
+                    Some(&mut errors),
+                )
+            };
+            assert!(res.is_ok(), "{name} shader failed to compile: {res:?}");
+            let blob = code.expect("compiled DXBC blob");
+            // SAFETY: valid COM blob returned by D3DCompile.
+            assert!(unsafe { blob.GetBufferSize() } > 0);
+        }
     }
 }

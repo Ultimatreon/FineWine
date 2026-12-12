@@ -82,11 +82,28 @@ impl Fields {
         } else {
             linear(self.min) << 4 | linear(self.mag) << 2 | u32::from(self.mip == 2)
         };
-        let mut bias = self.bias;
+        let mut bias = if self.bias.is_finite() {
+            self.bias.clamp(D3D12_MIP_LOD_BIAS_MIN, D3D12_MIP_LOD_BIAS_MAX)
+        } else {
+            0.0
+        };
+        let min_lod = if self.min_lod.is_finite() { self.min_lod.max(0.0) } else { 0.0 };
+        let max_lod = if self.max_lod.is_nan() {
+            min_lod
+        } else {
+            self.max_lod.max(min_lod)
+        };
+        let sanitize_addr = |mode: u32| {
+            let m = if (1..=5).contains(&mode) { mode } else { 3 };
+            D3D12_TEXTURE_ADDRESS_MODE(m as i32)
+        };
+        let sanitize_border = |c: f32| {
+            if c.is_finite() { c.clamp(-65504.0, 65504.0) } else { 0.0 }
+        };
         if reduction == 0
             && self.compare < LESS
             && self.mip != 0
-            && self.min_lod < self.max_lod
+            && min_lod < max_lod
             && (aniso || linear(self.min) != 0 || linear(self.mag) != 0)
         {
             let offset = mip_bias_offset();
@@ -96,9 +113,9 @@ impl Fields {
         }
         D3D12_SAMPLER_DESC {
             Filter: D3D12_FILTER((reduction << 7 | filter) as i32),
-            AddressU: D3D12_TEXTURE_ADDRESS_MODE(self.address[0] as i32),
-            AddressV: D3D12_TEXTURE_ADDRESS_MODE(self.address[1] as i32),
-            AddressW: D3D12_TEXTURE_ADDRESS_MODE(self.address[2] as i32),
+            AddressU: sanitize_addr(self.address[0]),
+            AddressV: sanitize_addr(self.address[1]),
+            AddressW: sanitize_addr(self.address[2]),
             MipLODBias: bias,
             MaxAnisotropy: if aniso {
                 self.anisotropy.clamp(1, 16)
@@ -106,13 +123,18 @@ impl Fields {
                 1
             },
             ComparisonFunc: D3D12_COMPARISON_FUNC(self.compare.max(1) as i32),
-            BorderColor: self.border,
-            MinLOD: self.min_lod,
+            BorderColor: [
+                sanitize_border(self.border[0]),
+                sanitize_border(self.border[1]),
+                sanitize_border(self.border[2]),
+                sanitize_border(self.border[3]),
+            ],
+            MinLOD: min_lod,
             // Without a mip filter the console samples mip 0 only.
             MaxLOD: if self.mip == 0 {
-                self.min_lod
+                min_lod
             } else {
-                self.max_lod
+                max_lod
             },
         }
     }
@@ -210,5 +232,30 @@ mod tests {
         assert_eq!(aniso_desc.MaxAnisotropy, 16);
         assert_eq!(super::clamp_anisotropy_with(aniso_desc, 4).MaxAnisotropy, 4);
         assert_eq!(super::clamp_anisotropy_with(aniso_desc, 16).MaxAnisotropy, 16);
+    }
+
+    #[test]
+    fn sanitizes_invalid_lod_address_and_border_fields() {
+        let dirty = Fields {
+            mag: 1,
+            min: 1,
+            mip: 2,
+            mode: 0,
+            address: [0, 2, 99],
+            anisotropy: 0,
+            compare: 0,
+            min_lod: -4.0,
+            max_lod: f32::NAN,
+            bias: f32::NAN,
+            border: [f32::NAN, f32::INFINITY, -f32::INFINITY, 1.0],
+        };
+        let d = dirty.host(|| -1.0);
+        assert_eq!(d.AddressU.0, 3);
+        assert_eq!(d.AddressV.0, 2);
+        assert_eq!(d.AddressW.0, 3);
+        assert_eq!(d.MinLOD, 0.0);
+        assert_eq!(d.MaxLOD, 0.0);
+        assert_eq!(d.MipLODBias, 0.0);
+        assert_eq!(d.BorderColor, [0.0, 0.0, 0.0, 1.0]);
     }
 }

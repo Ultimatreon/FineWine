@@ -75,6 +75,7 @@ mod copystat;
 pub use copystat::Counting;
 pub mod descriptor;
 pub mod device;
+pub(crate) mod device_guard;
 pub mod draw;
 pub(crate) mod drs;
 mod drivercache;
