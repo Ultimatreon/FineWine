@@ -92,8 +92,10 @@ pub fn code_key(bytes: &[u8]) -> u64 {
 pub(super) struct Rules {
     /// `ds_swizzle_b32` gives 0 for a source lane outside EXEC, as the ISA has it (the
     /// instruction reads `thread_valid[j] ? data[j] : 0`), where every lane of the wave walks
-    /// the code and EXEC is each lane's guard. Without the rule a swizzle reads whatever the
-    /// source lane's register holds.
+    /// the code and EXEC is each lane's guard. The v0.7 default: every program takes it;
+    /// a per-hash entry narrows it off only where a host has proved a problem with it.
+    /// (v0.6 took it for one program only, by name; the rest read whatever the source
+    /// lane's register held.)
     pub swizzle_exec: bool,
     /// Registers whose values coming into a join over one of its edges the console never
     /// reads ([`Unread`]): the lowering takes those edges for dead (`Lower::live_edges`), so a
@@ -126,18 +128,29 @@ fn key(c: &Container) -> Option<u64> {
 /// The rules of the program in `c`.
 pub(super) fn rules(c: &Container) -> Rules {
     let Some(key) = key(c) else {
-        return Rules::default();
+        return ISA;
     };
     let Some(row) = TABLE.iter().find(|row| row.0 == key) else {
-        return Rules::default();
+        return ISA;
     };
     row.2
 }
 
+/// The rules every program takes since v0.7: the ISA-correct read for a `ds_swizzle`
+/// source lane outside EXEC ([`Rules::swizzle_exec`]), where v0.6 took it for the one
+/// program it was written for by name. A [`TABLE`] entry narrows it where a host has
+/// proved a problem with it; every program's cache key carries the flip the same way
+/// (a rule is fed when it is not `Rules::default()`, and no program's rules are the
+/// derive default now), so no cache written before it is reused after it.
+const ISA: Rules = Rules {
+    swizzle_exec: true,
+    unread: &[],
+};
+
 thread_local! {
     /// The rules of the program being emitted on this thread ([`enter`]).
     static CURRENT: std::cell::Cell<Rules> =
-        const { std::cell::Cell::new(Rules { swizzle_exec: false, unread: &[] }) };
+        const { std::cell::Cell::new(ISA) };
 }
 
 /// Restores the rules that held before [`enter`] when dropped.

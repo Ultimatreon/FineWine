@@ -8,7 +8,9 @@
     // holds the thread index in a lane outside the image (no instruction after 0xe8 writes
     // there), which is not 0: a block at the image's edge would take that number for its
     // neighbour's maximum where the console takes 0. (The other swizzled registers are first
-    // written after 0xe8 and read 0 in such a lane either way.)
+    // written after 0xe8 and read 0 in such a lane either way.) This entry is where the
+    // ISA-correct read was first proved; since v0.7 every program takes it (the `ISA`
+    // fallback in `by_hash`), and the entry stays for the record.
     (
         0xcdbe_f7a4_c5a6_bfb2,
         "2da4beb386509b77 CS_AlphTransmissionPrefilterMip",
@@ -46,7 +48,7 @@
         0x1009_d116_6a92_7375,
         "0ae69044bfd15035 CS_RaytracingResolve_ae7b7f3c_Wrapped",
         Rules {
-            swizzle_exec: false,
+            swizzle_exec: true,
             unread: &[
                 // to 0x5754
                 Unread {
@@ -62,7 +64,7 @@
         0x49d4_2693_dffe_5a15,
         "be85f65a58656cec CS_RaytracingResolve_ae7b7f3c_Wrapped",
         Rules {
-            swizzle_exec: false,
+            swizzle_exec: true,
             unread: &[
                 // to 0x575c
                 Unread {
@@ -79,7 +81,7 @@
         0xc025_2be5_3697_3bb0,
         "4e69dc8770bf27fc CS_RaytracingResolve_ae7b7f3c_Wrapped",
         Rules {
-            swizzle_exec: false,
+            swizzle_exec: true,
             unread: &[
                 // to 0x4ad4
                 Unread {
@@ -100,7 +102,7 @@
         0x3e83_7834_7ebf_d6ef,
         "a73284b60aa303ed CS_RaytracingResolve_ae7b7f3c_Wrapped",
         Rules {
-            swizzle_exec: false,
+            swizzle_exec: true,
             unread: &[
                 // to 0x4c4c
                 Unread {
@@ -121,7 +123,7 @@
         0x2888_ef21_2561_3a27,
         "f018c205b5199d39 CS_RaytracingResolve_ae7b7f3c_Wrapped",
         Rules {
-            swizzle_exec: false,
+            swizzle_exec: true,
             unread: &[
                 // to 0x4c1c
                 Unread {
@@ -142,7 +144,7 @@
         0xf2e4_d715_aed9_aaa5,
         "203f78efece5bbdf CS_RaytracingResolve_b1139868_Wrapped",
         Rules {
-            swizzle_exec: false,
+            swizzle_exec: true,
             unread: &[
                 // to 0x4694
                 Unread {
@@ -163,7 +165,7 @@
         0x3c89_2f75_2a0e_c7b1,
         "52ab310c43b9f99c CS_RaytracingResolve_b1139868_Wrapped",
         Rules {
-            swizzle_exec: false,
+            swizzle_exec: true,
             unread: &[
                 // to 0x47d4
                 Unread {
@@ -184,7 +186,7 @@
         0xa9b1_6f07_d49b_0865,
         "a1266cc7391ae0d6 CS_RaytracingResolve_b1139868_Wrapped",
         Rules {
-            swizzle_exec: false,
+            swizzle_exec: true,
             unread: &[
                 // to 0x47e4
                 Unread {
@@ -208,7 +210,7 @@
         0x21f4_14fc_a24d_aada,
         "3d10c5ac254b9a3d CS_RaytracingResolve_b1139868_Wrapped",
         Rules {
-            swizzle_exec: false,
+            swizzle_exec: true,
             unread: &[
                 // to 0x2d14
                 Unread {
@@ -235,7 +237,7 @@
         0x7dbc_0571_bb32_c1b7,
         "11eeb27c2d15980d CS_PrescalarizeLightLoop_68be7063_Wrapped",
         Rules {
-            swizzle_exec: false,
+            swizzle_exec: true,
             unread: &[Unread {
                 join: 0x280,
                 from: 0xe4,

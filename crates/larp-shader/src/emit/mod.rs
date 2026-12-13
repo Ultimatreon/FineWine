@@ -244,6 +244,59 @@ fn parse_shader_opt(value: Option<&str>) -> u32 {
     parsed.map_or(all, |n| n & all)
 }
 
+/// The programs whose translation takes the alternate emit path: the first
+/// step of the driver-compile poison ladder (`larp_core::poison`, whose
+/// level-1 entries the host adds here once it opened the poison store). A
+/// program in this set is emitted with what `LARP_AMD_FAST_FP` gives the
+/// whole process — the fast-math flags and direct hardware forms of
+/// [`FAST_FP`] — whatever the strict DXIL default says: different DXIL is
+/// different machine code through the same corner of a driver's compiler,
+/// which is exactly what a program that crashed that compiler is owed.
+static POISON_ALTERNATE: std::sync::RwLock<Option<std::collections::HashSet<u64>>> =
+    std::sync::RwLock::new(None);
+
+/// Adds `hashes` to the alternate set (a poison store's level-1 entries);
+/// called once at boot, before any translation.
+pub fn set_poison_alternate(hashes: impl IntoIterator<Item = u64>) {
+    let mut set = POISON_ALTERNATE.write().unwrap_or_else(|e| e.into_inner());
+    set.get_or_insert_with(std::collections::HashSet::new).extend(hashes);
+}
+
+/// Whether the program being emitted is on the alternate path ([`set_poison_alternate`]):
+/// its hash, as `by_hash` entered for this emit, is in the set. Nothing when
+/// no program hash is entered or no hash was added — the default for every
+/// program but a crashed one.
+pub(crate) fn poison_alternate() -> bool {
+    let hash = by_hash::current_hash();
+    hash != 0
+        && POISON_ALTERNATE
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|set| set.contains(&hash))
+}
+
+#[cfg(test)]
+#[test]
+fn poison_alternate_matches_only_the_added_program() {
+    set_poison_alternate([0x00eae3498e6553af]);
+    let _entered = by_hash::enter_hash(0x00eae3498e6553af);
+    assert!(poison_alternate());
+    // Strict DXIL on, the alternate program still gets the fast forms:
+    // the flip the ladder is.
+    set_host_strict_dxil(true);
+    let fast_fp = (shader_opt() & FAST_FP != 0) && (!host_strict_dxil() || poison_alternate());
+    assert!(fast_fp);
+    // Another program: strict DXIL as it was.
+    let _entered = by_hash::enter_hash(0x1);
+    let fast_fp = (shader_opt() & FAST_FP != 0) && (!host_strict_dxil() || poison_alternate());
+    assert!(!fast_fp);
+    // No program entered at all: nothing.
+    let _none = by_hash::enter_hash(0);
+    assert!(!poison_alternate());
+    set_host_strict_dxil(false);
+}
+
 #[cfg(test)]
 #[test]
 fn fast_legacy_mul_is_on_by_default_and_can_be_disabled() {

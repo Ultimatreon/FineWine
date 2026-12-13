@@ -316,8 +316,8 @@ export const launchFields: LaunchFieldMeta[] = [
   },
   {
     key: 'lazyPipelines',
-    label: 'Lazy Pipeline Compilation',
-    description: 'Developer/benchmark shortcut — keep Off for normal gameplay to avoid 2–8s single-threaded compile freezes.',
+    label: 'Fast Boot — Lazy Compile',
+    description: 'Skip the full warm pass and start the game now: only the pipelines actually drawn are compiled, on every worker at normal priority (memory-guarded). First run builds while you play; later runs read the disk cache. For zero first-run hitches, run Warm Full Pipeline or import a .fwpk pack instead.',
     control: 'toggle',
   },
   {

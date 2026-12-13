@@ -1721,7 +1721,20 @@ pub(crate) fn host() -> Option<&'static Host> {
     HOST.get_or_init(|| match create() {
         Ok(host) => Some(host),
         Err(e) => {
-            tracing::error!(error = %e, "host device: no D3D12 device; command lists will not run");
+            // The D3D12 loader looked for the Agility SDK runtime beside the
+            // program (its `D3D12SDKPath` export) and did not find it: the
+            // one device failure always fixed the same way, so name the fix.
+            if e.code().0 == 0x887E_0003_u32 as i32 {
+                tracing::error!(
+                    error = %e,
+                    "host device: no D3D12 device — the Direct3D 12 Agility SDK runtime is \
+                     missing: put D3D12Core.dll in the 'D3D12' folder beside finewine.exe (the \
+                     launcher's Runtimes tab: Direct3D 12 Agility SDK, or \
+                     scripts/get-runtimes.ps1 -Components D3D12); command lists will not run"
+                );
+            } else {
+                tracing::error!(error = %e, "host device: no D3D12 device; command lists will not run");
+            }
             None
         }
     })
@@ -1921,6 +1934,10 @@ fn create() -> windows::core::Result<Host> {
         if strict_dxil {
             tracing::info!("AMD strict DXIL mode active (LLVM fast-fp flags and rsqrt rewrites skipped for amdxc64 stability; LARP_AMD_FAST_FP=1 overrides)");
         }
+        // The driver-compile poison store, keyed by this adapter and driver:
+        // the shaders whose host compile crashed the driver's compiler on
+        // them, from the earlier runs this driver has had.
+        crate::pipeline::poison_boot();
         if nvidia && larp_shader::emit::host_float_bits() != 0 {
             tracing::info!(
                 bits = larp_shader::emit::host_float_bits(),

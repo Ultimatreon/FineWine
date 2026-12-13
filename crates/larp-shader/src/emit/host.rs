@@ -65,6 +65,18 @@ fn target_format(e: &SigElement) -> DXGI_FORMAT {
 }
 
 fn err(e: windows::core::Error) -> String {
+    // The Agility SDK runtime missing beside the program is the one device
+    // failure a user always fixes the same way: name it, with where the
+    // runtime belongs. The hex stays in the text so the launcher's own crash
+    // advice can match it.
+    if e.code().0 == 0x887E_0003_u32 as i32 {
+        return format!(
+            "{} (0x887E0003): the Direct3D 12 Agility SDK runtime is missing — put D3D12Core.dll \
+             in the 'D3D12' folder beside finewine.exe: the launcher's Runtimes tab (Direct3D 12 \
+             Agility SDK), or scripts/get-runtimes.ps1 -Components D3D12",
+            e.message()
+        );
+    }
     e.message().to_string()
 }
 

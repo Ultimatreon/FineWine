@@ -3872,7 +3872,7 @@ impl<'a> Lower<'a> {
     /// table, or from a root SRV at the address the title sets.
     fn flat(&mut self, inst: &Inst, b: usize, i: usize) -> Result<(), Why> {
         let Fields::Flat { dst, .. } = &inst.fields else {
-            unreachable!()
+            return Err("malformed operand fields for the instruction")
         };
         let name = inst.name();
         if self.scalar.get(&(b, i)).is_some_and(|a| a.param == MEMORY) {
@@ -5165,7 +5165,7 @@ impl<'a> Lower<'a> {
             cache,
         } = &inst.fields
         else {
-            unreachable!()
+            return Err("malformed operand fields for the instruction")
         };
         if *lds || !matches!(saddr, None | Some(Operand::Scalar { code: NULL, .. })) {
             return Err("a global address with a scalar base");
@@ -5532,7 +5532,7 @@ impl<'a> Lower<'a> {
     /// A float source with its abs/neg modifiers.
     fn fsrc(&mut self, inst: &Inst, k: usize) -> Result<V, Why> {
         let Fields::Valu(v) = &inst.fields else {
-            unreachable!()
+            return Err("malformed operand fields for the instruction")
         };
         let mut f = self.unmodified_fsrc(inst, k)?;
         if v.abs >> k & 1 != 0 {
@@ -5547,7 +5547,7 @@ impl<'a> Lower<'a> {
 
     fn unmodified_fsrc(&mut self, inst: &Inst, k: usize) -> Result<V, Why> {
         let Fields::Valu(v) = &inst.fields else {
-            unreachable!()
+            return Err("malformed operand fields for the instruction")
         };
         let op = *v.src.get(k).ok_or("a missing operand")?;
         let selected = Self::sdwa_src(inst, k);
@@ -5605,7 +5605,7 @@ impl<'a> Lower<'a> {
 
     fn src(&mut self, inst: &Inst, k: usize) -> Result<V, Why> {
         let Fields::Valu(v) = &inst.fields else {
-            unreachable!()
+            return Err("malformed operand fields for the instruction")
         };
         let op = *v.src.get(k).ok_or("a missing operand")?;
         if v.abs >> k & 1 != 0 || v.neg >> k & 1 != 0 {
@@ -7048,7 +7048,7 @@ impl<'a> Lower<'a> {
 
     fn write_f(&mut self, inst: &Inst, f: V, guard: Option<V>) -> Result<(), Why> {
         let Fields::Valu(v) = &inst.fields else {
-            unreachable!()
+            return Err("malformed operand fields for the instruction")
         };
         let mut f = f;
         match v.omod {
@@ -7102,7 +7102,7 @@ impl<'a> Lower<'a> {
 
     fn write_i(&mut self, inst: &Inst, x: V, guard: Option<V>) -> Result<(), Why> {
         let Fields::Valu(v) = &inst.fields else {
-            unreachable!()
+            return Err("malformed operand fields for the instruction")
         };
         if v.clamp || v.omod != 0 {
             return Err("integer output modifiers");
@@ -7753,7 +7753,7 @@ impl<'a> Lower<'a> {
             gds,
         } = &inst.fields
         else {
-            unreachable!()
+            return Err("malformed operand fields for the instruction")
         };
         if *gds {
             return Err("GDS");
@@ -8534,7 +8534,7 @@ impl<'a> Lower<'a> {
 
     fn sop(&mut self, inst: &Inst) -> Result<(), Why> {
         let Fields::Sop { dst, src, imm } = &inst.fields else {
-            unreachable!()
+            return Err("malformed operand fields for the instruction")
         };
         let name = inst.name();
         let scc = inst.write(Reg::Scc);
@@ -9092,7 +9092,7 @@ impl<'a> Lower<'a> {
             ..
         } = &inst.fields
         else {
-            unreachable!()
+            return Err("malformed operand fields for the instruction")
         };
         let name = inst.name();
         if let Some(a) = self.scalar.get(&site).copied().filter(|a| a.param == CODE) {
@@ -10868,7 +10868,7 @@ impl<'a> Lower<'a> {
 
     fn valu(&mut self, inst: &Inst, b: usize, i: usize) -> Result<(), Why> {
         let Fields::Valu(v) = &inst.fields else {
-            unreachable!()
+            return Err("malformed operand fields for the instruction")
         };
         let name = inst.name();
         if self.x.res.waterfall.compares.contains(&(b, i)) {
@@ -10935,7 +10935,7 @@ impl<'a> Lower<'a> {
     /// result (none: all).
     fn dpp(&mut self, inst: &Inst, dpp: Dpp) -> Result<(V, Option<V>), Why> {
         let Fields::Valu(v) = &inst.fields else {
-            unreachable!()
+            return Err("malformed operand fields for the instruction")
         };
         let Some(&Operand::Vector { reg, .. }) = v.src.first() else {
             return Err("a DPP operand");
@@ -11072,7 +11072,7 @@ impl<'a> Lower<'a> {
 
     fn valu_op(&mut self, inst: &Inst, guard: Option<V>) -> Result<(), Why> {
         let Fields::Valu(v) = &inst.fields else {
-            unreachable!()
+            return Err("malformed operand fields for the instruction")
         };
         let name = inst.name();
         let c = self.cur;
@@ -12020,7 +12020,7 @@ impl<'a> Lower<'a> {
     /// A 64-bit source (a register pair; inline constants sign-extend).
     fn src64(&mut self, inst: &Inst, k: usize) -> Result<V, Why> {
         let Fields::Valu(v) = &inst.fields else {
-            unreachable!()
+            return Err("malformed operand fields for the instruction")
         };
         if v.abs >> k & 1 != 0 || v.neg >> k & 1 != 0 || v.sdwa.is_some() || v.dpp.is_some() {
             return Err("64-bit operand modifiers");
@@ -12055,7 +12055,7 @@ impl<'a> Lower<'a> {
     /// `abs` and `neg` input modifiers on operand `k`.
     fn f64_pair(&mut self, inst: &Inst, k: usize) -> Result<(V, V), Why> {
         let Fields::Valu(v) = &inst.fields else {
-            unreachable!()
+            return Err("malformed operand fields for the instruction")
         };
         if v.sdwa.is_some() || v.dpp.is_some() {
             return Err("64-bit operand modifiers");
@@ -12230,7 +12230,7 @@ impl<'a> Lower<'a> {
     /// constants are f16 values here.
     fn half_src(&mut self, inst: &Inst, k: usize) -> Result<V, Why> {
         let Fields::Valu(v) = &inst.fields else {
-            unreachable!()
+            return Err("malformed operand fields for the instruction")
         };
         let op = *v.src.get(k).ok_or("a missing operand")?;
         let mut high = v.opsel >> k & 1 != 0;
@@ -12260,7 +12260,7 @@ impl<'a> Lower<'a> {
     /// An f16 source as an f32 (exact), with its abs/neg modifiers.
     fn half_fsrc(&mut self, inst: &Inst, k: usize) -> Result<V, Why> {
         let Fields::Valu(v) = &inst.fields else {
-            unreachable!()
+            return Err("malformed operand fields for the instruction")
         };
         let h = self.half_src(inst, k)?;
         let f32t = self.s.t.f32;
@@ -12282,7 +12282,7 @@ impl<'a> Lower<'a> {
     /// the other half is kept (GFX10).
     fn write_half(&mut self, inst: &Inst, x: V, guard: Option<V>) -> Result<(), Why> {
         let Fields::Valu(v) = &inst.fields else {
-            unreachable!()
+            return Err("malformed operand fields for the instruction")
         };
         let Some(Operand::Vector { reg, .. }) = v.dst else {
             return Err("a 16-bit result outside a VGPR");
@@ -12394,7 +12394,7 @@ impl<'a> Lower<'a> {
         float3: &[&str],
     ) -> Result<(), Why> {
         let Fields::Valu(v) = &inst.fields else {
-            unreachable!()
+            return Err("malformed operand fields for the instruction")
         };
         let c = self.cur;
         let i32t = self.s.t.i32;
@@ -12608,7 +12608,7 @@ impl<'a> Lower<'a> {
     /// integer.
     fn cvt_norm16(&mut self, inst: &Inst, signed: bool) -> Result<V, Why> {
         let Fields::Valu(v) = &inst.fields else {
-            unreachable!()
+            return Err("malformed operand fields for the instruction")
         };
         let c = self.cur;
         let k = |l: &mut Self, x: u32| l.s.m.i32(x);
@@ -12678,7 +12678,7 @@ impl<'a> Lower<'a> {
     /// bits of an inline float constant.
     fn packed_src(&mut self, inst: &Inst, k: usize, high: bool, float: bool) -> Result<V, Why> {
         let Fields::Valu(v) = &inst.fields else {
-            unreachable!()
+            return Err("malformed operand fields for the instruction")
         };
         let op = *v.src.get(k).ok_or("a missing operand")?;
         let sel = if high { v.opsel_hi } else { v.opsel } >> k & 1 != 0;
@@ -12702,7 +12702,7 @@ impl<'a> Lower<'a> {
     /// 16-bit operation does, f16 through f32 as in [`Self::valu16`].
     fn packed16(&mut self, inst: &Inst, op: &str, guard: Option<V>) -> Result<(), Why> {
         let Fields::Valu(v) = &inst.fields else {
-            unreachable!()
+            return Err("malformed operand fields for the instruction")
         };
         let float = op.ends_with("_f16");
         let n = match op {
@@ -13019,7 +13019,7 @@ impl<'a> Lower<'a> {
                 // sign of bytes 1 and 3 of src1, then of src0; 12 is 0x00,
                 // higher 0xFF.
                 let Fields::Valu(v) = &inst.fields else {
-                    unreachable!()
+                    return Err("malformed operand fields for the instruction")
                 };
                 let sel = match v.src.get(2) {
                     Some(&Operand::Literal(x)) => x,
@@ -13144,7 +13144,7 @@ impl<'a> Lower<'a> {
                 if self.mask_data == MaskData::Host {
                     // Host lanes: the mask must be one (a ballot) or all lanes.
                     let Fields::Valu(v) = &inst.fields else {
-                        unreachable!()
+                        return Err("malformed operand fields for the instruction")
                     };
                     let host = match v.src.first() {
                         Some(&Operand::Const(193)) => true,
@@ -13198,7 +13198,7 @@ impl<'a> Lower<'a> {
                 let f16 = ty == "f16";
                 let native = super::shader_opt() & super::bitcode::opt::IDIOMS != 0;
                 let Fields::Valu(v) = &inst.fields else {
-                    unreachable!()
+                    return Err("malformed operand fields for the instruction")
                 };
                 let x = if f16 || native {
                     // Classify the encoded bits, including signed zeros, denormals and
@@ -13673,7 +13673,7 @@ impl<'a> Lower<'a> {
             ..
         } = &inst.fields
         else {
-            unreachable!()
+            return Err("malformed operand fields for the instruction")
         };
         if *tfe || *lwe {
             return Err("an image access with tfe or lwe");
@@ -13753,7 +13753,7 @@ impl<'a> Lower<'a> {
                 _ => return Err(name),
             };
             let Fields::Image { cache, .. } = &inst.fields else {
-                unreachable!()
+                return Err("malformed operand fields for the instruction")
             };
             if *d16 || *a16 {
                 return Err("a 16-bit image atomic");
@@ -14612,7 +14612,7 @@ impl<'a> Lower<'a> {
             ..
         } = &inst.fields
         else {
-            unreachable!()
+            return Err("malformed operand fields for the instruction")
         };
         let name = inst.name();
         if name == "buffer_gl0_inv" || name == "buffer_gl1_inv" {

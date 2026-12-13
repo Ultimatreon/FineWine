@@ -150,6 +150,34 @@ pub fn runtime_dir(exe: &Path) -> Result<PathBuf> {
         .to_owned())
 }
 
+/// Whether this launcher itself runs under Wine (ntdll exports
+/// `wine_get_version`): under Wine the D3D12 loader is vkd3d-proton's, which
+/// reads neither of the program's Agility SDK exports, so the `D3D12` folder
+/// beside `finewine.exe` is not needed there.
+#[cfg(windows)]
+fn on_wine() -> bool {
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+    static WINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WINE.get_or_init(|| {
+        // SAFETY: plain module and procedure lookups; nothing is called.
+        unsafe {
+            match GetModuleHandleA(windows::core::s!("ntdll.dll")) {
+                Ok(ntdll) => {
+                    GetProcAddress(ntdll, windows::core::s!("wine_get_version")).is_some()
+                }
+                Err(_) => false,
+            }
+        }
+    })
+}
+
+/// [`on_wine`] where the launcher was not built for Windows: it cannot be
+/// running a Windows game there anyway.
+#[cfg(not(windows))]
+fn on_wine() -> bool {
+    false
+}
+
 fn resolve_runtime_dir(root: &Path, game_dir: &Path, subdir: &str, marker: &str) -> Option<PathBuf> {
     [root.join(subdir), game_dir.join("bin").join(subdir)]
         .into_iter()
@@ -354,6 +382,16 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             root.join("shader-replace").display()
         );
     };
+    // The program's D3D12SDKVersion export makes every D3D12 device come
+    // from D3D12\D3D12Core.dll beside it: without that folder the run stops
+    // at the first device with 0x887E0003 and no way forward. Name it before
+    // the process starts (vkd3d-proton under Wine reads neither export).
+    if !on_wine() && !root.join("D3D12").join("D3D12Core.dll").is_file() {
+        anyhow::bail!(
+            "Missing the Direct3D 12 Agility SDK runtime: '{}' does not exist. Install it in Runtimes (Direct3D 12 Agility SDK), or run scripts/get-runtimes.ps1 -Components D3D12, then try again.",
+            root.join("D3D12").join("D3D12Core.dll").display()
+        );
+    }
     child.env("LARP_SHADER_REPLACE", dir);
     if kind == Kind::Shaders {
         return Ok(child);
@@ -897,8 +935,15 @@ impl Runner {
                 {
                     panic = Some(line.text[at..].trim().to_owned());
                 }
-                if (fault.is_empty() && lower.contains("larp: unhandled exception"))
-                    || (!fault.is_empty() && fault.len() < 4 && lower.trim_start().starts_with("title said:"))
+                if (fault.is_empty()
+                    && (lower.contains("larp: unhandled exception")
+                        || lower.contains("larp: first-chance exception")
+                        || lower.contains("0x887e0003")
+                        || lower.contains("sdk version configuration of the host exe")
+                        || lower.contains("agility sdk runtime is missing")))
+                    || (!fault.is_empty()
+                        && fault.len() < 4
+                        && lower.trim_start().starts_with("title said:"))
                 {
                     fault.push(line.text.trim().trim_start_matches("larp: ").to_owned());
                 }
@@ -1020,6 +1065,18 @@ fn diagnose_exit_code(kind: Kind, code: Option<i32>, crash_tail: &str) -> String
     {
         return "Windows ran out of virtual memory / pagefile (os error 1455): Your Windows commit limit was exhausted. Set Windows pagefile to System Managed in PC Setup (with 20+ GB free on your Windows drive), close heavy background apps, and restart Windows.".into();
     }
+    // A missing Direct3D 12 Agility SDK runtime fails every path the same
+    // way, whatever exit code the process then ends with (1 from the
+    // command line, 0xC0000409 from a panic on a thread that cannot
+    // unwind). A C++ exception the game itself threw carries the same
+    // HRESULT with more of the game's own context, and is diagnosed below.
+    if hex != 0xE06D_7363
+        && (lower.contains("0x887e0003")
+            || lower.contains("sdk version configuration of the host exe")
+            || lower.contains("agility sdk runtime is missing"))
+    {
+        return "Direct3D 12 runtime missing (0x887E0003): finewine.exe needs the Direct3D 12 Agility SDK beside it, which the release zip does not carry. Open Runtimes and install Direct3D 12 Agility SDK (it puts D3D12Core.dll in the D3D12 folder beside finewine.exe), or run scripts/get-runtimes.ps1 -Components D3D12, then try again.".into();
+    }
     match hex {
         0xC000_0005 if kind == Kind::Shaders => {
             "Shader preparation crashed (0xC0000005). Click Prepare Shaders again: finished shaders are kept, so it continues where it stopped. If it keeps crashing, update your GPU driver, set your Windows pagefile to System Managed, and close other heavy apps.".into()
@@ -1055,7 +1112,23 @@ fn diagnose_exit_code(kind: Kind, code: Option<i32>, crash_tail: &str) -> String
             } else if lower.contains("+0x2215c35") || lower.contains("+0x23cf683") {
                 "30-Second Hang Watchdog (0x80000003): First-time shader/pipeline compile took over 30s. Simply click Play again — compiled shaders are already saved!".into()
             } else {
-                "Game Assertion / Breakpoint (0x80000003): Check data\\7952987A\\crashes.log for the +0x offset, or verify your game files.".into()
+                // Not an offset the map names: carry the faulting site into
+                // the message so it can be reported (the whole report, with
+                // the registers, the stack and what the title last said, is in
+                // crashes.log).
+                let at = crash_tail
+                    .lines()
+                    .find_map(|l| l.split_whitespace().find(|t| t.contains("+0x")))
+                    .map(|t| t.to_owned());
+                match at {
+                    Some(at) => format!(
+                        "Game Assertion / Breakpoint (0x80000003) at {at}: this site is not one \
+                         the launcher names yet — please report it on GitHub with your logs \
+                         (Console → Open Logs Folder; data\\7952987A\\crashes.log holds the full \
+                         report), and verify your game files."
+                    ),
+                    None => "Game Assertion / Breakpoint (0x80000003): Check data\\7952987A\\crashes.log for the +0x offset, or verify your game files.".into(),
+                }
             }
         }
         0xE06D_7363 => diagnose_cpp_exception(kind, crash_tail),
@@ -1120,6 +1193,41 @@ mod tests {
         let message = diagnose_exit_code(Kind::Play, Some(0xE06D_7363_u32 as i32), "");
         assert!(message.contains("Update your GPU driver"), "{message}");
         assert!(!message.contains("exit code"), "{message}");
+    }
+
+    #[test]
+    fn a_missing_agility_runtime_is_named_whatever_the_exit_code() {
+        // The CLI ends with exit code 1 and the HRESULT in its error text.
+        let tail = "Error: The D3D12 SDK version configuration of the host exe is invalid. (0x887E0003)";
+        let message = diagnose_exit_code(Kind::Shaders, Some(1), tail);
+        assert!(message.contains("Runtimes"), "{message}");
+        assert!(message.contains("D3D12Core.dll"), "{message}");
+        assert!(!message.contains("exit code"), "{message}");
+        // The same failure printed as the host device error line.
+        let tail = "larp: host device: no D3D12 device — the Direct3D 12 Agility SDK runtime is missing: put D3D12Core.dll in the 'D3D12' folder beside finewine.exe";
+        let message = diagnose_exit_code(Kind::Play, Some(0x8000_0003_u32 as i32), tail);
+        assert!(message.contains("Direct3D 12 runtime missing"), "{message}");
+        // A C++ exception the game threw keeps its own diagnosis (below).
+        let tail = "unhandled exception 0xe06d7363 at KERNELBASE.dll+0xc569a (C++ .J = 0x887e0003 thrown)\ntitle said: D3D12 XDXR Error:";
+        let message = diagnose_exit_code(Kind::Play, Some(0xE06D_7363_u32 as i32), tail);
+        assert!(message.contains("D3D12 XDXR Error:"), "{message}");
+    }
+
+    #[test]
+    fn unknown_game_assertions_carry_their_offset() {
+        // A first-chance breakpoint report, as the crash log now keeps it for
+        // a title assertion its own handler ends the process on.
+        let tail = "larp: first-chance exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+0x5a91c21";
+        let message = diagnose_exit_code(Kind::Play, Some(0x8000_0003_u32 as i32), tail);
+        assert!(message.contains("+0x5a91c21"), "{message}");
+        assert!(message.contains("report it"), "{message}");
+        // Without any site to name, the old guidance stays.
+        let message = diagnose_exit_code(Kind::Play, Some(0x8000_0003_u32 as i32), "");
+        assert!(message.contains("crashes.log"), "{message}");
+        // A site the map knows keeps its own advice.
+        let tail = "larp: first-chance exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+0x2237178";
+        let message = diagnose_exit_code(Kind::Play, Some(0x8000_0003_u32 as i32), tail);
+        assert!(message.contains("appdata0.rpf"), "{message}");
     }
 
     #[test]

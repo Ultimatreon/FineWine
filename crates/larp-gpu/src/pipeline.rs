@@ -284,6 +284,14 @@ impl Shader {
                         "shader: does not translate, its pipelines' draws are dropped"
                     ),
                 }
+                // The failure is deterministic in the program: it is counted against the
+                // driver-compile poison ladder (`larp_core::poison`), so the next runs
+                // translate it on the alternate emit path once and then refuse it without
+                // translating it again, as a driver-compiler crash is counted — not
+                // retranslated from scratch at every run of the title.
+                if done.is_err() {
+                    blobs::poison_note_contained(&self.hash, self.stage, "translate");
+                }
                 if let Some(e) = larp_shader::emit::live_quads_fell_back() {
                     tracing::debug!(
                         hash = %self.hash,
@@ -1072,6 +1080,13 @@ pub fn stacks_at_stall(dump: fn()) {
 /// creates, in `dir` (a folder of the cache) across runs.
 pub fn use_pipeline_cache(dir: std::path::PathBuf) {
     blobs::use_pipeline_cache(dir);
+}
+
+/// Opens the driver-compile poison store for the cache folder the entries
+/// are in, once the host adapter and its driver are known (called from
+/// `host`, at device creation; `blobs::poison_boot`).
+pub fn poison_boot() {
+    blobs::poison_boot();
 }
 
 /// The title's watchdog heartbeat is at `at` (`larp_loader::watchdog_heartbeat`):

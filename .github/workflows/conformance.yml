@@ -1,0 +1,27 @@
+name: conformance
+
+# The parts of the layer that need no Windows GPU: the differential oracle,
+# the poison store, and the translator's own tests. The repo had no build or
+# test CI before this.
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  oracle:
+    name: conformance + core (linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p larp-conformance -p larp-core
+      - run: cargo check -p larp-shader
+
+  translator:
+    name: translator tests (windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p larp-shader -p larp-core

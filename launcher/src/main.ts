@@ -1262,7 +1262,7 @@ function renderPipelineReadinessBar(): string {
   const vrsOn = settingValue('vrs_enabled') === 'on' || (config.launch.hostVrs && config.launch.hostVrs !== 'off')
   const hostVrsLabel = config.launch.hostVrs && config.launch.hostVrs !== 'off' ? ` · HW VRS ${config.launch.hostVrs.toUpperCase()}` : ''
   const umaLabel = hardware?.isUma ? ' · Unified Memory' : ''
-  const lazyLabel = config.launch.lazyPipelines ? ' · Lazy Compile' : ' · Fast Preload'
+  const lazyLabel = config.launch.lazyPipelines ? ' · Compile While Playing' : ' · Full Preload'
   const activeReady = config.launch.asyncCompute && vrsOn && !config.launch.lazyPipelines
   return `
     <div class="mfg-inline-bar">
@@ -1270,7 +1270,7 @@ function renderPipelineReadinessBar(): string {
         <span class="dot ${activeReady ? 'ok' : 'warn'}"></span>
         <span>
           <strong>Pipeline Profile: ${profileLabel}${umaLabel}</strong>
-          <span class="mfg-inline-sub">${asyncLabel}${hostVrsLabel}${lazyLabel} · Pre-warm DXIL/DXR caches or load a portable <code>.fwpk</code> pack before launch.</span>
+          <span class="mfg-inline-sub">${asyncLabel}${hostVrsLabel}${lazyLabel} · Three ways to boot: Warm Full Pipeline (all shaders upfront, ~40 min first time), Import .fwpk (warm from a pack in minutes), or Compile While Playing (start now, build while you play).</span>
         </span>
       </div>
       <div class="mfg-inline-actions">

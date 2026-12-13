@@ -1,5 +1,10 @@
 # Changelog
 
+## 10.0.4 — Driver-Compile Poison Ladder, Conformance Layer & First Test CI
+
+- **Driver-compile poison ladder (`larp-core::poison`, wired in 9 files):** a fatal exception on a pipeline worker records the in-flight shaders to a pending file before the process dies; the next run re-translates them once on the alternate emit path (per-program `LARP_AMD_FAST_FP`), and refuses the pipeline after a second crash — the driver is never asked the same question again. Entries keyed by shader hash *and* driver string (a driver update un-poisons all), 180-day TTL. Translate-failures stop being re-translated every run and panic-pipelines stop being re-made at every draw (the two leak-shaped paths this closes); one v0.7 wiring gap (the crash reporter's root) fixed while porting. This entry also carries v10.0.2 + v10.0.3: real DXGI hardware answers, fast lazy boot, the v0.7 translator hardening, Agility-SDK preflight.
+- **The conformance crate is in the tree (17 files + first-ever CI):** pure `std`, runs in CI; policy models updated to the v10.0.3 tree default, and failing pairs split root-vs-propagated so an upstream divergence no longer bills the ops after it. The default policy measures **100.0000% op-level (0 roots in 6.4M pairs), 97.92% trace** — the residual is the single rcp-family calibration question; the v0.6.4 shape measured 84.54%/75.31% with 296k NaN mismatches (what the swizzle flip was worth, now a number). Found and fixed the v0.7 model's `quantize_mantissa` carry typo (`0x800_0000` vs `0x80_0000`) that the root accounting surfaced. Shader-level verification stands honestly at 0/279 until someone captures `LARP_SHADER_SAVE` dumps — the oracle to measure it is in the repo.
+
 ## 0.6.4 — AMD RX 6000/7000/8000 Wave32 + Strict DXIL Compiler Fix (`amdxc64.dll+0xd5aab0`)
 
 - **AMD Native Wave32 Lowering & Strict DXIL Mode (`crates/larp-gpu/src/host.rs`, `larp-shader`):**

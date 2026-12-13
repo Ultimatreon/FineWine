@@ -137,27 +137,88 @@ extern "system" fn adapter_description(_: This, out: *mut AdapterDescription) ->
     if out.is_null() {
         return E_INVALIDARG;
     }
-    let mut name = [0; 128];
-    for (slot, unit) in name.iter_mut().zip("larp console GPU".encode_utf16()) {
+    let (name, vendor, device, dedicated_video, dedicated_system, shared) = match host_adapter() {
+        HostAdapter::Measured {
+            name,
+            vendor,
+            device,
+            dedicated_video,
+            shared,
+        } => (name, vendor, device, dedicated_video, 0, shared),
+        // No host device probed yet (the title enumerated before creating
+        // one, or the probe had no adapter to read): the title's own split,
+        // the size a Series X reports, is the last resort, as v10.0.2 had it.
+        HostAdapter::Unprobed => {
+            let (gpu_optimal, standard) = crate::console::current().title_memory();
+            (
+                "larp console GPU".to_owned(),
+                AMD,
+                0,
+                gpu_optimal,
+                0,
+                standard,
+            )
+        }
+    };
+    let mut name_field = [0; 128];
+    // The adapter's name fits or is cut at 127 units, NUL-terminated either way.
+    for (slot, unit) in name_field[..127].iter_mut().zip(name.encode_utf16()) {
         *slot = unit;
     }
-    // shortcut: memory sizes are the title's split (GPU-optimal, standard),
-    // not measured; revisit once memory is emulated.
-    let (gpu_optimal, standard) = crate::console::current().title_memory();
     let description = AdapterDescription {
-        name,
-        vendor: AMD,
-        device: 0,
+        name: name_field,
+        vendor,
+        device,
         subsystem: 0,
         revision: 0,
-        dedicated_video_memory: gpu_optimal,
-        dedicated_system_memory: 0,
-        shared_system_memory: standard,
+        dedicated_video_memory: dedicated_video.min(usize::MAX as u64) as usize,
+        dedicated_system_memory: dedicated_system,
+        shared_system_memory: shared.min(usize::MAX as u64) as usize,
         luid: [1, 0],
     };
     // SAFETY: checked non-null; the title passes room for the description.
     unsafe { out.write(description) };
     S_OK
+}
+
+/// The adapter the description tells the title of: the host's own, measured,
+/// once the device guard probed one ([`crate::device_guard::current`]); a title
+/// that queries before any device exists gets the console-sized fallback.
+///
+/// v10.0.2 and before handed every title a fictional `larp console GPU` of
+/// vendor AMD with the title's Series X memory split, whatever card sat in the
+/// machine: a title budgeted 10 GiB of dedicated memory on a 6 GiB card and
+/// over-committed into driver resets. The title now sees the real adapter:
+/// its name, its PCI vendor and device ids, its measured dedicated and shared
+/// memory — the budget the title builds against is the one the card has.
+enum HostAdapter {
+    Measured {
+        name: String,
+        vendor: u32,
+        device: u32,
+        dedicated_video: u64,
+        shared: u64,
+    },
+    Unprobed,
+}
+
+fn host_adapter() -> HostAdapter {
+    let Some(profile) = crate::device_guard::current() else {
+        return HostAdapter::Unprobed;
+    };
+    // The probe fell back to `Unknown D3D12 Adapter` (no adapter desc): that
+    // profile is not a measurement, and a made-up vendor id would send the
+    // title down a wrong vendor path; the console-sized fallback serves.
+    if profile.adapter_name == "Unknown D3D12 Adapter" && profile.device_id == 0 {
+        return HostAdapter::Unprobed;
+    }
+    HostAdapter::Measured {
+        name: profile.adapter_name.clone(),
+        vendor: profile.vendor.raw_id(),
+        device: profile.device_id,
+        dedicated_video: profile.dedicated_vram_bytes,
+        shared: profile.shared_system_bytes,
+    }
 }
 
 extern "system" fn factory_query(this: This, iid: *const Iid, out: *mut This) -> HRESULT {
@@ -219,24 +280,151 @@ struct Mode {
 }
 const _: () = assert!(size_of::<Mode>() == 32);
 
-/// The size of the display the console reports: 3840x2160 (a console
-/// reports the television it is plugged into: a Series X on a 1080p set
-/// lists a 1080p mode).
-/// shortcut: not yet the host display's own size; make it so once a title
-/// is seen to render for the mode it is given.
+/// `user32`'s `EnumDisplaySettingsW` and the `DEVMODEW` it fills, as a
+/// raw import: `larp-gpu` needs no new crate feature for one call, and the
+/// struct is laid out exactly as Windows has it (220 bytes, `dmSize = 220`),
+/// every field between named ones padding to the true offsets.
+#[repr(C)]
+struct DevMode {
+    device_name: [u16; 32],
+    spec_version: u16,
+    driver_version: u16,
+    size: u16,
+    driver_extra: u16,
+    fields: u32,
+    /// The printer half's union (position, orientation, fixed output: 16
+    /// bytes; the printer form is 8): never read here.
+    union_: [u32; 4],
+    color: u16,
+    duplex: u16,
+    y_resolution: u16,
+    tt_option: u16,
+    collate: u16,
+    form_name: [u16; 32],
+    log_pixels: u16,
+    bits_per_pel: u32,
+    pels_width: u32,
+    pels_height: u32,
+    display_flags: u32,
+    display_frequency: u32,
+    /// ICM, dither, reserved and panning fields, never read: padding to the
+    /// 220 bytes `EnumDisplaySettingsW` requires of `dmSize`.
+    rest: [u8; 32],
+}
+const _: () = assert!(size_of::<DevMode>() == 220);
+
+#[link(name = "user32", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn EnumDisplaySettingsW(device: *const u16, mode: u32, out: *mut DevMode) -> i32;
+}
+
+const ENUM_CURRENT_SETTINGS: u32 = u32::MAX;
+
+/// The host display's own current mode: its size, and every refresh rate it
+/// runs that size at. `None` when Windows will not say (no desktop, headless
+/// service, exotic session) — the 4K fallback then, as before.
+fn host_display() -> Option<(u32, u32, Vec<u32>)> {
+    // SAFETY: `out` is our own initialized `DevMode`, `device` null reads the
+    // session's current display.
+    let mut current = DevMode {
+        device_name: [0; 32],
+        spec_version: 0,
+        driver_version: 0,
+        size: size_of::<DevMode>() as u16,
+        driver_extra: 0,
+        fields: 0,
+        union_: [0; 4],
+        color: 0,
+        duplex: 0,
+        y_resolution: 0,
+        tt_option: 0,
+        collate: 0,
+        form_name: [0; 32],
+        log_pixels: 0,
+        bits_per_pel: 0,
+        pels_width: 0,
+        pels_height: 0,
+        display_flags: 0,
+        display_frequency: 0,
+        rest: [0; 32],
+    };
+    if unsafe { EnumDisplaySettingsW(std::ptr::null(), ENUM_CURRENT_SETTINGS, &mut current) } == 0
+        || current.pels_width == 0
+        || current.pels_height == 0
+    {
+        return None;
+    }
+    let (width, height) = (current.pels_width, current.pels_height);
+    let mut rates: Vec<u32> = vec![current.display_frequency.max(1)];
+    // The registry's mode list for the same size, so the title sees the high
+    // rates the display runs (the 120 Hz ones it looks for): a bounded walk,
+    // as the list is finite but its length is only known by reaching its end.
+    for index in 0..200 {
+        let mut mode = DevMode {
+            device_name: [0; 32],
+            spec_version: 0,
+            driver_version: 0,
+            size: size_of::<DevMode>() as u16,
+            driver_extra: 0,
+            fields: 0,
+            union_: [0; 4],
+            color: 0,
+            duplex: 0,
+            y_resolution: 0,
+            tt_option: 0,
+            collate: 0,
+            form_name: [0; 32],
+            log_pixels: 0,
+            bits_per_pel: 0,
+            pels_width: 0,
+            pels_height: 0,
+            display_flags: 0,
+            display_frequency: 0,
+            rest: [0; 32],
+        };
+        // SAFETY: as above, `out` initialized and owned.
+        if unsafe { EnumDisplaySettingsW(std::ptr::null(), index, &mut mode) } == 0 {
+            break;
+        }
+        if mode.pels_width == width
+            && mode.pels_height == height
+            && mode.display_frequency > 0
+            && !rates.contains(&mode.display_frequency)
+        {
+            rates.push(mode.display_frequency);
+        }
+    }
+    rates.sort_unstable();
+    Some((width, height, rates))
+}
+
+/// The size of the display the title is told of: the host display's own
+/// current size (a console reports the television it is plugged into: a
+/// Series X on a 1080p set lists a 1080p mode — the host now gets the same
+/// honesty), the 4K of v10.0.2 only when Windows will not say which display
+/// this is. Queried once: the monitor the title's window is on is the one it
+/// is shown on either way.
 fn display_size() -> (u32, u32) {
     static SIZE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
     *SIZE.get_or_init(|| {
-        let size = (3840, 2160);
-        tracing::info!(width = size.0, height = size.1, "display: the mode reported to the title");
+        let (size, source) = match host_display() {
+            Some((width, height, _)) => ((width, height), "the host display's current mode"),
+            None => ((3840, 2160), "the host display is not known; the 4K one"),
+        };
+        tracing::info!(
+            width = size.0,
+            height = size.1,
+            from = source,
+            "display: the mode reported to the title"
+        );
         size
     })
 }
 
-/// The console's mode list: one 4K mode at 60 Hz (the title looks
-/// for a 120 Hz one to allow 120 Hz frame intervals).
-/// shortcut: fixed mode, not the host display's; report the host's rates if
-/// a title paces by them.
+/// The mode list the title is offered: the host display's own size at every
+/// rate it runs it (a 1440p 165 Hz monitor lists 1440p at 60, 144 and 165;
+/// the title that looks for a 120 Hz mode finds it), falling back to the one
+/// 4K@60 mode of v10.0.2 when the host display is not known.
 extern "system" fn modes(
     _: This,
     _format: u32,
@@ -244,31 +432,71 @@ extern "system" fn modes(
     count: *mut u32,
     out: *mut Mode,
 ) -> HRESULT {
+    let list = display_modes();
     // SAFETY: the title passes its count (null is tolerated).
     let Some(count) = (unsafe { count.as_mut() }) else {
         return E_INVALIDARG;
     };
+    let needed = list.len() as u32;
     if out.is_null() {
-        *count = 1;
+        *count = needed;
         return S_OK;
     }
-    if *count < 1 {
+    if *count < needed {
+        *count = needed;
         return MORE_DATA;
     }
-    *count = 1;
-    let (width, height) = display_size();
-    let mode = Mode {
-        width,
-        height,
-        refresh: [60, 1],
-        format: 0,
-        scanlines: 1, // progressive
-        scaling: 0,
-        flags: 0,
-    };
-    // SAFETY: checked non-null; room for `count` >= 1 modes.
-    unsafe { out.write(mode) };
+    // SAFETY: checked non-null; room for `*count >= needed` modes.
+    for (slot, mode) in unsafe { std::slice::from_raw_parts_mut(out, needed) }
+        .iter_mut()
+        .zip(list)
+    {
+        *slot = mode;
+    }
+    *count = needed;
     S_OK
+}
+
+/// The modes [`modes`] offers, once per run: the display's size at each rate,
+/// as [`host_display`] read them, each `{width, height, rate}` as a console
+/// mode (progressive, unscaled).
+fn display_modes() -> Vec<Mode> {
+    static MODES: std::sync::OnceLock<Vec<Mode>> = std::sync::OnceLock::new();
+    MODES
+        .get_or_init(|| {
+            let list = match host_display() {
+                Some((width, height, rates)) => rates
+                    .iter()
+                    .map(|&rate| Mode {
+                        width,
+                        height,
+                        refresh: [rate, 1],
+                        format: 0,
+                        scanlines: 1, // progressive
+                        scaling: 0,
+                        flags: 0,
+                    })
+                    .collect(),
+                None => {
+                    let (width, height) = display_size();
+                    vec![Mode {
+                        width,
+                        height,
+                        refresh: [60, 1],
+                        format: 0,
+                        scanlines: 1, // progressive
+                        scaling: 0,
+                        flags: 0,
+                    }]
+                }
+            };
+            tracing::info!(
+                modes = list.len(),
+                "display: the mode list reported to the title"
+            );
+            list
+        })
+        .clone()
 }
 
 /// IUnknown 3, object 4, output 15 (12 as on PC, then 3 console ones).

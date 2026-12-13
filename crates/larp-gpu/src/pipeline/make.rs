@@ -117,16 +117,46 @@ impl Pending {
         if self.made.get().is_some() {
             return;
         }
-        let host = || match &self.base {
-            None => HostPipeline::new(&self.shaders, self.graphics.as_deref(), false),
-            Some(base) => {
-                let made = HostPipeline::new(&self.shaders, base.graphics.as_deref(), true);
-                if let Some(p) = &made {
-                    tracing::debug!(shaders = ?self.shaders, pixel_stage_added = p.quad_stage, "quad mask variant: made");
-                    #[cfg(feature = "diagnostics")]
-                    crate::draw::quad_variant_made(p.quad_stage);
+        // The shaders this pipeline is made from are in flight for as long
+        // as the making takes: a fatal exception on this thread inside the
+        // driver's compiler is counted against them
+        // (`larp_core::poison::note_fatal`, called by the exception
+        // reporter) before the process goes down, and the next run refuses
+        // the pipeline here rather than asking the driver again.
+        let _poisoned = larp_core::poison::CompileGuard::begin(
+            self.shaders.iter().map(|s| larp_core::poison::InFlight {
+                hash: u64::from_str_radix(&s.hash, 16).unwrap_or(0),
+                stage: s.stage,
+            }),
+        );
+        let host = || {
+            // A shader whose host compile crashed this driver twice is
+            // refused (`larp_core::poison`): the pipeline is not made, the
+            // draw drops as one that cannot be, which the layer already
+            // counts — no crash loop, and the driver is not asked the same
+            // question again.
+            if self
+                .shaders
+                .iter()
+                .any(|s| super::blobs::poison_refused(&s.hash))
+            {
+                tracing::warn!(
+                    shaders = ?self.shaders,
+                    "pipeline refused: a driver-compile-poisoned shader in it (its draws drop)"
+                );
+                return None;
+            }
+            match &self.base {
+                None => HostPipeline::new(&self.shaders, self.graphics.as_deref(), false),
+                Some(base) => {
+                    let made = HostPipeline::new(&self.shaders, base.graphics.as_deref(), true);
+                    if let Some(p) = &made {
+                        tracing::debug!(shaders = ?self.shaders, pixel_stage_added = p.quad_stage, "quad mask variant: made");
+                        #[cfg(feature = "diagnostics")]
+                        crate::draw::quad_variant_made(p.quad_stage);
+                    }
+                    made
                 }
-                made
             }
         };
         // A graphics pipeline nothing has asked for is made only for its
@@ -1013,8 +1043,15 @@ fn queue(p: &Arc<Pending>) {
 fn lazy_pipelines() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        std::env::var("LARP_LAZY_PIPELINES")
-            .is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"))
+        let on = std::env::var("LARP_LAZY_PIPELINES")
+            .is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"));
+        if on {
+            tracing::info!(
+                "pipelines: lazy mode (LARP_LAZY_PIPELINES) — only what is drawn or dispatched is made, \
+                 by every steady worker, held to the commit headroom like any bulk build"
+            );
+        }
+        on
     })
 }
 
@@ -1491,10 +1528,41 @@ fn leaves(index: usize, steady: usize, holding: bool) -> bool {
     index >= steady && !holding
 }
 
+/// What worker `worker` takes from the queue as the phase and the caps say:
+/// the whole queue while a bulk build runs, or in lazy mode for every steady
+/// worker (the queue there is only what is drawn, and the title stands
+/// waiting on it: it is made like a bulk build, [`lazy_pipelines`]);
+/// during gameplay, background `QUEUED` work for the first
+/// `in_world_worker_cap()` workers and `REQUESTED` (what a draw waits on
+/// now) for the first `in_world_requested_cap()` ones; `Idle` past them.
+enum PopChoice {
+    Full,
+    RequestedOnly,
+    Idle,
+}
+
+fn pop_choice(
+    bulk: bool,
+    lazy: bool,
+    worker: usize,
+    steady: usize,
+    cap: usize,
+    req_cap: usize,
+) -> PopChoice {
+    if bulk || (lazy && worker < steady) || worker < cap {
+        PopChoice::Full
+    } else if worker < req_cap {
+        PopChoice::RequestedOnly
+    } else {
+        PopChoice::Idle
+    }
+}
+
 fn next(worker: usize, steady: usize) -> Option<Arc<Pending>> {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     let cap = in_world_worker_cap();
     let req_cap = in_world_requested_cap();
+    let lazy = lazy_pipelines();
     loop {
         if leaves(worker, steady, holding_input()) {
             queue.done(worker);
@@ -1503,12 +1571,11 @@ fn next(worker: usize, steady: usize) -> Option<Arc<Pending>> {
         // MiniXS #501: during gameplay (!bulk_building()), cap background QUEUED
         // workers to `in_world_worker_cap()` (2 on 6C/12T), while letting up to
         // `req_cap` (4 on 6C/12T) drain on-screen REQUESTED pipelines quickly.
-        let popped = if bulk_building() || worker < cap {
-            queue.pop(worker)
-        } else if worker < req_cap {
-            queue.pop_requested(worker)
-        } else {
-            None
+        // Lazy mode: the whole steady set compiles, as a bulk build does.
+        let popped = match pop_choice(bulk_building(), lazy, worker, steady, cap, req_cap) {
+            PopChoice::Full => queue.pop(worker),
+            PopChoice::RequestedOnly => queue.pop_requested(worker),
+            PopChoice::Idle => None,
         };
         if let Some(p) = popped {
             return Some(p);
@@ -1684,7 +1751,9 @@ fn wait_for_commit_headroom(worker: usize) {
             "host pipeline workers: low Windows memory headroom; throttling bulk compile to 2 workers until memory drains"
         );
     }
-    while (commit < RESUME_BYTES || phys < RESUME_BYTES) && bulk_building() {
+    while (commit < RESUME_BYTES || phys < RESUME_BYTES)
+        && (bulk_building() || lazy_pipelines())
+    {
         std::thread::sleep(Duration::from_millis(100));
         match avail_memory_headroom() {
             Some((c, p)) => {
@@ -1972,7 +2041,12 @@ fn workers() -> bool {
                             WORKERS.fetch_sub(1, Ordering::Relaxed);
                             return;
                         }
-                        let bulk = bulk_building();
+                        // A lazy run is a bulk build throughout: no menu hold
+                        // exists there, and the title stands on its loading
+                        // screen waiting for what it draws (REQUESTED), so
+                        // the workers keep NORMAL priority, performance cores,
+                        // and the commit-headroom guard's throttle.
+                        let bulk = bulk_building() || lazy_pipelines();
                         sync_worker_priority(bulk, &mut current_bulk);
                         if !bulk {
                             sync_driver_compiler_priority(false);
@@ -1988,6 +2062,14 @@ fn workers() -> bool {
                         BUSY.fetch_add(1, Ordering::Relaxed);
                         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| p.make())).is_err() {
                             tracing::error!(pipeline = p.key(), "host pipeline worker panicked; skipping pipeline safely");
+                            // A pipeline whose making panics is deterministic in the panic:
+                            // its shaders are counted against the poison ladder, so the runs
+                            // after refuse it early (`poison_refused`, before a translation
+                            // is even attempted) instead of panicking on every queue of it
+                            // again.
+                            for s in &p.shaders {
+                                super::blobs::poison_note_contained(&s.hash, s.stage, "worker-panic");
+                            }
                         }
                         BUSY.fetch_sub(1, Ordering::Relaxed);
                         let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
@@ -2067,6 +2149,22 @@ mod tests {
         assert_eq!(effective_compile_slots(1, Some(0)), 1);
         assert_eq!(effective_compile_slots(0, None), 1);
         assert_eq!(effective_compile_slots(0, Some(0)), 1);
+    }
+
+    #[test]
+    fn lazy_mode_lets_every_steady_worker_take_the_queue() {
+        // Lazy: the queue is only what is drawn; every steady worker takes it,
+        // whatever the in-world background cap is.
+        assert_eq!(pop_choice(false, true, 0, 9, 2, 3), PopChoice::Full);
+        assert_eq!(pop_choice(false, true, 8, 9, 2, 3), PopChoice::Full);
+        // A burst worker past `steady` that has not left yet: requested only.
+        assert_eq!(pop_choice(false, true, 9, 9, 2, 3), PopChoice::RequestedOnly);
+        // Gameplay, not lazy: the MiniXS #501 caps as before.
+        assert_eq!(pop_choice(false, false, 0, 9, 2, 3), PopChoice::Full);
+        assert_eq!(pop_choice(false, false, 2, 9, 2, 3), PopChoice::RequestedOnly);
+        assert_eq!(pop_choice(false, false, 3, 9, 2, 3), PopChoice::Idle);
+        // A bulk build runs the whole queue whatever the worker.
+        assert_eq!(pop_choice(true, false, 7, 9, 2, 3), PopChoice::Full);
     }
 
     #[test]

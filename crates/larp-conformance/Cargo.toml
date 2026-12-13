@@ -1,0 +1,15 @@
+[package]
+name = "larp-conformance"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Differential conformance oracle and policy engine for the FineWine shader translation"
+
+# Zero dependencies by design: the conformance layer must run on any host
+# (CI, laptops, the maintainer's Windows box) with nothing but `cargo test`.
+# Everything it needs is `std`.
+
+[[bin]]
+name = "larp-tiers"
+path = "src/bin/tiers.rs"

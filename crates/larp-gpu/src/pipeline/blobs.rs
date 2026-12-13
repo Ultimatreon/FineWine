@@ -66,6 +66,77 @@ pub fn use_pipeline_cache(dir: PathBuf) {
     let _ = DIR.set(dir);
 }
 
+/// Driver-compile poison (see `larp_core::poison`): the shaders whose host
+/// pipeline's compile crashed the driver's compiler on this driver, opened
+/// from the same folder the entries are ([`poison_boot`], when the host
+/// adapter and its driver are known).
+static POISON: OnceLock<Mutex<Option<larp_core::poison::Poison>>> = OnceLock::new();
+
+/// Opens the poison store beside the pipeline entries, keyed by the same
+/// GPU-and-driver identity the entries' own folder is
+/// (`crate::device_guard::windows_blob_tag`): a driver update starts the
+/// count over. Every level-1 shader takes the alternate emit path for its
+/// translation (what `LARP_AMD_FAST_FP` gives the process, for that one
+/// program); every level-2 one is refused outright
+/// ([`poison_refused`], `pipeline::make`). Called once, when the host
+/// device is made.
+pub(crate) fn poison_boot() {
+    let Some(dir) = DIR.get() else { return };
+    let driver = crate::device_guard::current().map_or_else(
+        || "unknown".to_owned(),
+        crate::device_guard::windows_blob_tag,
+    );
+    larp_core::poison::set_driver(driver);
+    // The crash reporter's root: without this the vectored handler's
+    // `note_fatal` finds no folder and writes no pending line — the v0.7
+    // wiring missed it, caught while porting.
+    larp_core::poison::use_cache(dir.clone());
+    let Ok(poison) = larp_core::poison::Poison::open(dir) else { return };
+    let alternates = poison.alternates();
+    let refused = poison.refused();
+    if !alternates.is_empty() || !refused.is_empty() {
+        tracing::warn!(
+            alternates = alternates.len(),
+            refused = refused.len(),
+            "driver-compile poison: shaders from earlier crashes on this driver"
+        );
+    }
+    larp_shader::emit::set_poison_alternate(alternates);
+    let _ = POISON.set(Mutex::new(Some(poison)));
+}
+
+/// Whether the console shader named by 16 hex digits `hash` is refused by
+/// the poison store: its host pipelines are not made again on this driver
+/// (a compile that crashed it twice; [`poison_boot`]).
+pub(crate) fn poison_refused(hash: &str) -> bool {
+    let Some(poison) = POISON.get().and_then(|m| m.lock().ok()) else { return false };
+    let Some(poison) = poison.as_ref() else { return false };
+    let Some(hash) = u64::from_str_radix(hash, 16).ok() else { return false };
+    poison.choice(hash) == larp_core::poison::Choice::Refused
+}
+
+/// A failure contained in-process — a translator error or panic, or a
+/// pipeline a worker could not make without the process going down —
+/// counted against the shader in the poison ladder
+/// (`larp_core::poison::Poison::record`): the next runs translate it on
+/// the alternate emit path once, then refuse it outright without
+/// translating it again, as a driver-compiler crash is counted. A shader
+/// that fails the same way every time is otherwise translated anew at
+/// every run, and a pipeline that panics is queued and made again at
+/// every draw of it.
+pub(crate) fn poison_note_contained(hash: &str, stage: &str, site: &str) {
+    let Some(poison) = POISON.get().and_then(|m| m.lock().ok()) else { return };
+    let Some(poison) = poison.as_mut() else { return };
+    let Ok(hash) = u64::from_str_radix(hash, 16) else { return };
+    poison.record(hash, stage, 0, site);
+    tracing::warn!(
+        hash,
+        stage,
+        site,
+        "driver-compile poison: a contained failure is counted for the shader (alternate, then refused)"
+    );
+}
+
 /// The folder they are kept in, if any.
 pub(crate) fn dir() -> Option<&'static PathBuf> {
     DIR.get()

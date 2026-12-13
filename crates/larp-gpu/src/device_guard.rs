@@ -161,7 +161,10 @@ pub(crate) fn diagnose_compatibility(profile: &GpuProfile) -> Vec<CompatibilityN
             code: "no-dxr-tier1",
             severity: "warn",
             message: format!(
-                "{} lacks D3D12 Raytracing Tier 1.0+ (tier {}); ray-traced titles will require RT fallback/driver update.",
+                "{} lacks D3D12 Raytracing Tier 1.0+ (tier {}): update the GPU driver (an RTX 20+ or \
+                 RX 6000+ card reporting tier 0 has a broken, modified, or far too old driver — a \
+                 clean reinstall fixes it); without ray tracing the title's ray-traced lighting \
+                 will not run (LARP_RT=off keeps it off on purpose).",
                 profile.adapter_name, profile.raytracing_tier
             ),
         });

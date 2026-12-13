@@ -124,6 +124,26 @@ const FATAL: [i32; 6] = [
     EXCEPTION_BREAKPOINT,
 ];
 
+/// Faulting sites already appended to the crash log: an assertion its own
+/// handler keeps raising would otherwise fill the file with one report per
+/// raise.
+static NOTED: std::sync::Mutex<std::collections::HashSet<usize>> =
+    std::sync::Mutex::new(std::collections::HashSet::new());
+
+/// Whether `at` is a breakpoint the title's own image raised (`larp-image-…`,
+/// the loaded title) and one not yet written to the crash log. A title
+/// assertion ends the process through the title's own handler, so the
+/// unhandled-exception filter that appends to the crash log never runs, and
+/// the `+0x…` offset the launcher names (`crashes.log`, read back by it) is
+/// lost; the report of the first raise of the site is written instead.
+fn title_assert(at: usize) -> bool {
+    if !module_of(at).is_some_and(|module| module.starts_with("larp-image-")) {
+        return false;
+    }
+    let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
+    noted.insert(at)
+}
+
 /// Console CPUs are Zen 2: titles use AMD-only instructions Intel CPUs
 /// lack. Does their job instead: `clzero` (`0f 01 fc`) zeroes the 64-byte
 /// line at `rax`; `monitorx`/`mwaitx` (`0f 01 fa`/`fb`) are wait hints, so
@@ -361,9 +381,14 @@ pub(crate) unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i
         return -1; // EXCEPTION_CONTINUE_EXECUTION
     }
     // SAFETY: as above.
-    if FATAL.contains(&unsafe { (*(*info).ExceptionRecord).ExceptionCode }) {
+    let code = unsafe { (*(*info).ExceptionRecord).ExceptionCode };
+    if FATAL.contains(&code) {
+        // SAFETY: the record's address is that of the instruction that
+        // raised it.
+        let to_file = code == EXCEPTION_BREAKPOINT
+            && title_assert(unsafe { (*(*info).ExceptionRecord).ExceptionAddress } as usize);
         // SAFETY: as above.
-        unsafe { report("first-chance exception", info, false) };
+        unsafe { report("first-chance exception", info, to_file) };
     }
     EXCEPTION_CONTINUE_SEARCH
 }
@@ -469,10 +494,18 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         text.push_str(&l);
         text.push('\n');
     };
+    let site = locate(at);
+    // A fatal exception on a thread that is compiling a host pipeline: the
+    // shaders of it are recorded for the next run before the process goes
+    // down (`larp_core::poison::note_fatal`, the marker it reads only
+    // standing there), once — the marker is emptied, so the unhandled pass
+    // of the same crash counts nothing.
+    if larp_core::poison::note_fatal(code as u32, &site) {
+        line("larp: driver-compile poison: this pipeline's shaders are recorded for the next run".to_owned());
+    }
     line(format!(
-        "larp: {what} {:#010x} at {}{detail}",
+        "larp: {what} {:#010x} at {site}{detail}",
         code as u32,
-        locate(at)
     ));
     line(format!(
         "  rax {:#x} rbx {:#x} rcx {:#x} rdx {:#x} rsi {:#x} rdi {:#x} rsp {:#x} rbp {:#x}",
